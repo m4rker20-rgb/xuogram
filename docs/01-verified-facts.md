@@ -1,4 +1,4 @@
-# moeGram — проверенные факты по базе tdesktop
+# xuogram — проверенные факты по базе tdesktop
 
 Дата проверки: текущая сессия. Источник: локальный клон `E:\moeGram\tdesktop`,
 HEAD `d8594c011756265de4385408540bd9f7c787a003` (2026-10-02), 6349 файлов, 84.6 МБ.
@@ -117,22 +117,22 @@ set_target_properties(Telegram PROPERTIES AUTOMOC ON RUNTIME_OUTPUT_DIRECTORY ..
 E:\moeGram\
 ├── CMakeLists.txt          <- наш единственный проект: add_subdirectory(tdesktop)
 ├── tdesktop\               <- чистый клон апстрима, никогда не модифицируется
-└── moegram\                <- весь наш код
+└── xuogram\                <- весь наш код
     ├── CMakeLists.txt      <- добавляет target'ы и патчит Telegram через /FI
-    ├── inject\moegram_prelude.h   <- принудительно включаемый заголовок
+    ├── inject\xuogram_prelude.h   <- принудительно включаемый заголовок
     └── src\...             <- рантайм Python, реестр хуков, API-модули
 ```
 
 Обновление апстрима: `git -C tdesktop pull` — конфликтов быть не может,
 потому что мы ничего в нём не меняли.
 
-Инициализация без единой правки апстрима: заголовок `moegram_prelude.h`
+Инициализация без единой правки апстрима: заголовок `xuogram_prelude.h`
 подключается через `target_compile_options(Telegram PRIVATE /FI...)` и
 регистрирует старт через `Q_COREAPP_STARTUP_FUNCTION` (макрос Qt, срабатывает
 при создании `QCoreApplication`) — точка запуска без зависимости от того, где
 в tdesktop сейчас находится `main()`.
 
-Альтернатива (хуже): одна добавленная строка `add_subdirectory(moegram)` в корневой
+Альтернатива (хуже): одна добавленная строка `add_subdirectory(xuogram)` в корневой
 `CMakeLists.txt` апстрима. Дифф минимален, но при каждом `git pull` возможен конфликт.
 
 ## 4. Окружение машины

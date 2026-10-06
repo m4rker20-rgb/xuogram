@@ -1,18 +1,18 @@
-# moeGram — отчёт о проделанной работе
+# xuogram — отчёт о проделанной работе
 
 Дата: 5 октября 2026. Базовый клиент: `telegramdesktop/tdesktop`, ветка `dev`,
 `d8594c011756265de4385408540bd9f7c787a003`. Рабочая копия: `E:\moeGram`.
 
 ---
 
-## 1. Главное: почему `git pull` больше не может сломать moeGram
+## 1. Главное: почему `git pull` больше не может сломать xuogram
 
 `E:\moeGram\tdesktop\` — **чистый клон без единой правки**. Наш код лежит в
-`E:\moeGram\moegram\` и подключается сверху:
+`E:\moeGram\xuogram\` и подключается сверху:
 
 ```
-E:\moeGram\CMakeLists.txt      project(moeGram) + add_subdirectory(tdesktop) + add_subdirectory(moegram)
-E:\moeGram\moegram\CMakeLists.txt   /FI moegram_force.h + 8 .cpp в цель Telegram
+E:\moeGram\CMakeLists.txt      project(xuogram) + add_subdirectory(tdesktop) + add_subdirectory(xuogram)
+E:\moeGram\xuogram\CMakeLists.txt   /FI xuogram_force.h + 8 .cpp в цель Telegram
 ```
 
 Следствия:
@@ -21,19 +21,19 @@ E:\moeGram\moegram\CMakeLists.txt   /FI moegram_force.h + 8 .cpp в цель Tel
   апстрима не тронуто;
 * ни один файл tdesktop не патчится, поэтому не нужно «переписывать» после
   обновления;
-* единственная точка, где живёт код moeGram, — каталог `moegram/`, его можно
+* единственная точка, где живёт код xuogram, — каталог `xuogram/`, его можно
   вынести в отдельный git-репозиторий.
 
-Один файл — точка входа: **`E:\moeGram\moegram.bat`**.
+Один файл — точка входа: **`E:\moeGram\xuogram.bat`**.
 
 ```
-moegram.bat update     git pull внутри tdesktop (+ submodule update)
-moegram.bat prepare    достроить недостающие библиотеки tdesktop (ffmpeg, Qt, ...)
-moegram.bat configure  шаг CMake generate
-moegram.bat build      собрать Telegram.exe
-moegram.bat test       офлайн-прогон плагинов и хуков, без Qt
-moegram.bat smoke      запустить собранный клиент на отдельном профиле и дождаться лога
-moegram.bat all        update + prepare + configure + build
+xuogram.bat update     git pull внутри tdesktop (+ submodule update)
+xuogram.bat prepare    достроить недостающие библиотеки tdesktop (ffmpeg, Qt, ...)
+xuogram.bat configure  шаг CMake generate
+xuogram.bat build      собрать Telegram.exe
+xuogram.bat test       офлайн-прогон плагинов и хуков, без Qt
+xuogram.bat smoke      запустить собранный клиент на отдельном профиле и дождаться лога
+xuogram.bat all        update + prepare + configure + build
 ```
 
 DLL-инъекция в `Telegram.exe` рассматривалась и отклонена: срабатывает
@@ -46,10 +46,10 @@ DLL-инъекция в `Telegram.exe` рассматривалась и отк�
 | Проверка | Результат |
 |---|---|
 | **Сборка `Telegram.exe`** | **`__BUILD_EXITCODE=0`**, 241 799 680 Б |
-| **`moegram.bat test`** | **exit 0**, «all offline tests passed» |
-| **`moegram.bat smoke`** (живой запуск) | **exit 0**, `moegram.log` создан |
+| **`xuogram.bat test`** | **exit 0**, «all offline tests passed» |
+| **`xuogram.bat smoke`** (живой запуск) | **exit 0**, `xuogram.log` создан |
 | `check_deployment.py` | 11 статических импортов, 48 delay-load, `python313.dll` «рядом с exe» |
-| `python -m compileall -q moegram/runtime` | exit 0 |
+| `python -m compileall -q xuogram/runtime` | exit 0 |
 | `test_plugins_offline.py` | **15/16** плагинов грузятся |
 | `probe_settings.py` | **15/16** плагинов строят страницу настроек |
 | `test_settings_model.py` | **46/46** |
@@ -64,18 +64,18 @@ DLL-инъекция в `Telegram.exe` рассматривалась и отк�
 не делаем вид, что можем: плагин честно отказывается грузиться с
 `UnsupportedOperation`. Переписать его на Python — работа автора плагина.
 Он внесён в список `EXPECTED_UNSUPPORTED`, поэтому его отказ не роняет
-`moegram.bat test`: настоящий отказ любого другого плагина по-прежнему
+`xuogram.bat test`: настоящий отказ любого другого плагина по-прежнему
 даёт exit 1.
 
 ### Живой запуск 6 октября 2026
 
-`moegram.bat smoke` поднимает настоящий клиент на отдельном профиле
-(`-workdir out\smoke-tdata`) и ждёт `moegram.log`. Последний прогон:
+`xuogram.bat smoke` поднимает настоящий клиент на отдельном профиле
+(`-workdir out\smoke-tdata`) и ждёт `xuogram.log`. Последний прогон:
 
 ```
 === 1. раскладка ===   все зависимости на месте
-=== 2. запуск ===      плагинов разложено: 16 -> out\smoke\.plugins_moegram
-=== 3. результат ===   moegram.log: 37 строк
+=== 2. запуск ===      плагинов разложено: 16 -> out\smoke\.plugins_xuogram
+=== 3. результат ===   xuogram.log: 37 строк
 ```
 
 Плагины действительно загрузились и выполняются в процессе Telegram:
@@ -90,14 +90,14 @@ DLL-инъекция в `Telegram.exe` рассматривалась и отк�
 ```
 
 Ключевое: **лог клиента и лог плагинов пишутся в один и тот же
-`moegram.log`**, и плагины стартуют раньше, чем Telegram покажет первый
+`xuogram.log`**, и плагины стартуют раньше, чем Telegram покажет первый
 экран. Отказы вида `ProfileActivity class not found` или
 `'dict' object has no attribute 'getParentActivity'` — это Android-специфика,
 которую мы сознательно не эмулируем (см. раздел 5).
 
 ### Объём кода
 
-* C++: 8 `.cpp` + 9 `.h`, ~109 КБ — `moegram/src/`
+* C++: 8 `.cpp` + 9 `.h`, ~109 КБ — `xuogram/src/`
 * Python-рантайм: 74 модуля, из них 10 своих верхнеуровневых
   (`base_plugin`, `plugin_manager`, `client_utils`, `sandbox`, `settings_model`,
   `hook_utils`, `file_utils`, `android_utils`, `requests`, `exceptions`)
@@ -109,12 +109,12 @@ DLL-инъекция в `Telegram.exe` рассматривалась и отк�
 
 ```
 Telegram.exe
-  └── moegram_force.h            принудительный include (тот же приём, что PCH)
-        └── MoeGram::Startup     Q_COREAPP_STARTUP_FUNCTION, до первого Qt-цикла
+  └── xuogram_force.h            принудительный include (тот же приём, что PCH)
+        └── Xuogram::Startup     Q_COREAPP_STARTUP_FUNCTION, до первого Qt-цикла
               ├── SetDefaultDllDirectories(...)   первым делом в main()
               └── PluginHost
                     ├── HookRegistry              Before/After/Replace, до и после
-                    ├── CPython 3.13              PyConfig с home = moegram-runtime
+                    ├── CPython 3.13              PyConfig с home = xuogram-runtime
                     │     └── plugin_manager.py  загрузка .plugin файлов
                     │           ├── base_plugin.py
                     │           ├── settings_model.py  живой Python → wire-протокол
@@ -209,7 +209,7 @@ eblannft_dex 1. Ноль строк объявляют только `fakemessage
   плагин через `SimpleSettingFactory`; вместо тихого пустого места —
   внятная ошибка.
 * **Сеть и файлы разрешены, но любые записи ограничены каталогом
-  `.plugins_moegram`** (ваш ответ №5). Обёртка над `open`, `os`, `shutil`,
+  `.plugins_xuogram`** (ваш ответ №5). Обёртка над `open`, `os`, `shutil`,
   `pathlib` стоит на загрузке плагина и снимается при выгрузке.
 
 ---
@@ -253,34 +253,126 @@ eblannft_dex 1. Ноль строк объявляют только `fakemessage
    символов (`PyBool_Type`, `PyFloat_Type`, `PyModule_Type`,
    `PyFunction_Type`, `Py_None`, `Py_True`, `PyExc_TypeError`) и получать их
    через `PyImport_ImportModule` + `PyObject_GetAttrString` с ленивым
-   кэшированием — слой `moegram/src/python/python_no_data.h`. Побочная деталь:
+   кэшированием — слой `xuogram/src/python/python_no_data.h`. Побочная деталь:
    в заголовках CPython `PyBool_Check`, `PyFloat_Check` и `PyModule_Check`
    написаны **через эти переменные**, хотя выглядят как функции, — их тоже
    пришлось переопределить на функции.
 
-Все эти правки лежат в `moegram/patches/` и `moegram/tools/` и применяются
+Все эти правки лежат в `xuogram/patches/` и `xuogram/tools/` и применяются
 подготовительным шагом, а не в код апстрима.
 
 ### Чего стоит ждать при первой живой проверке
 
-`moegram.bat smoke` поднимает клиент на отдельном профиле (свой `-workdir`
-и свой каталог состояния), ждёт `moegram.log` и печатает его. Он никогда не
+`xuogram.bat smoke` поднимает клиент на отдельном профиле (свой `-workdir`
+и свой каталог состояния), ждёт `xuogram.log` и печатает его. Он никогда не
 трогает ваш настоящий профиль Telegram. Полезные флаги: `--seconds 120`
 (ждать дольше) и `--keep-open` (оставить клиент открытым).
 
 ---
 
-## 7. Открытые вопросы к вам
+## 7. Пункт в бургер-меню Telegram — сделано, без патча tdesktop
 
-1. **`dev` или `master`?** Сейчас собирается `dev`. `master` — ветка, которую
-   документирует сама команда Telegram под VS 2022; `dev` новее, но требует
-   более свежего toolset, и мы её специально собираем через Ninja, а не через
-   `Telegram.slnx`. Что предпочитаете?
-2. **Коммитить ли раскладку `E:\moeGram` в git?** Сейчас это просто папка.
-   Могу поднять репозиторий с `moegram/` как единственным содержимым и
-   `tdesktop/` как соседний клон.
-3. **Меню плагинов — норм отдельным окном?** Если нужен пункт внутри меню
-   Telegram (трей, меню «Настройки»), это потребует патча tdesktop, а патч
-   означает конфликт при `git pull`. Я против.
-4. **`spam_collapse`** — оставляем как отказ, или пишем просьбу автору
-   переписать на Python?
+Вы ответили: нужен пункт «как Настройки и Избранное», внутри бургер-меню.
+Я раньше утверждал, что это невозможно без патча. **Это было неверно** — патч
+не нужен.
+
+Как устроено бургер-меню в актуальном `dev`:
+
+* каталога `SourceFiles/ui/menu` больше нет, меню — это виджет
+  `Window::MainMenu` (`Telegram/SourceFiles/window/window_main_menu.h:49`);
+* он строится так (`window_main_menu.cpp:306-344`): `_scroll` →
+  `_inner = _scroll->setOwnedWidget(VerticalLayout)` → в `_inner` по порядку
+  `_topShadowSkip`, `_accounts`, `_shadow`, **`_menu`**, `_footer` → затем
+  `setupMenu()` (стр. 653), где пункты добавляются через
+  `AddButtonWithIcon(_menu, …)`;
+* конец списка: «Мои каналы» → «Избранное» → **«Настройки»** → «Ночной режим»;
+* `MainWindow::showMainMenu()` (`mainwindow.cpp:401`) конструирует его с
+  родителем `body()` главного окна.
+
+Отсюда решение без единой правки апстрима:
+
+1. Фильтр событий на `QApplication` ловит `QEvent::ChildAdded` и находит
+   среди детей `Window::MainMenu` через **`dynamic_cast`**. Это принципиально:
+   `Q_OBJECT` объявлен только у `Ui::RpWidget` (`lib_ui/ui/rp_widget.h:396`),
+   а `Ui::LayerWidget` и `Ui::ScrollArea` его не имеют, поэтому
+   `metaObject()->className()` у них возвращает `"Ui::RpWidget"`, и
+   `qobject_cast`/`inherits`/`findChild` по ним не работают вообще. Спасает
+   только RTTI.
+2. Контейнер `_menu` находится эвристикой по структуре: `dynamic_cast<
+   Ui::VerticalLayout*>` c `parentWidget()`, который тоже `Ui::VerticalLayout`,
+   и у предков дошёл до `Ui::ScrollArea`. Проверка `count() >= 4` страхует от
+   смены вёрстки — тогда пишется в лог «структура не распознана», а не падает.
+3. Строка добавляется публичным `Settings::AddButtonWithIcon(..., st::
+   mainMenuButton, { &st::menuIconSettings })` и переносится
+   `Ui::VerticalLayout::reorderRows(count-1, count-2)` — сразу после «Настройки».
+4. Подпись обновляется после загрузки плагинов: `xuogram · 16 (5)`
+   (`Python::pluginCounts()` парсит уже существующий `manager.summary()`).
+
+Файлы: `xuogram/src/burger_menu.{h,cpp}`, правки в `plugin_host.cpp`,
+`python_bridge.{h,cpp}`, `tdesktop_bridge.{h,cpp}`.
+
+**Чего проверить нельзя автоматически:** без входа в аккаунт Telegram Desktop
+показывает экран авторизации и `Window::MainMenu` не создаётся вовсе. Поэтому в
+smoke-прогоне видно только `[xuogram/menu] фильтр бургер-меню установлен`, а сам
+пункт надо посмотреть глазами после входа в аккаунт.
+
+### Разница между `dev` и `master`
+
+Вопрос изначально стоял, отвечаю явно:
+
+| | `master` | `dev` |
+|---|---|---|
+| что это | релизная ветка, то, что ставится обычным пользователям | ветка активной разработки |
+| кто собирает `Telegram.slnx` в VS 2022 | да, это документированный сценарий | нет, требует более свежего toolset (VS 2026) |
+| скорость фич | отстаёт на недели–месяцы | свежее |
+| риск неожиданной поломки сборки | низкий | выше: апстрим может принести новые зависимости |
+| сейчас собрано | — | **`dev`, `d8594c0`** |
+
+Мы сознательно не открываем `Telegram.slnx` (оно требует VS 2026 и рассчитано на
+`master`), а собираем через CMake + Ninja, поэтому ограничение `dev` нас не
+касается. Ваш выбор: оставить `dev`.
+
+---
+
+## 8. Репозиторий
+
+По вашему решению проект переименован в **xuogram**, а исходники подняты в
+git-репозиторий `https://github.com/m4rker20-rgb/xuogram` (ветка `main`).
+
+Что в репозитории: корневой `CMakeLists.txt`, `xuogram/` целиком (C++, Python,
+тесты, инструменты, CMake-модули), `docs/`, скрипты `xuogram.bat`,
+`configure_xuogram.bat`, `build_xuogram.bat`, `check_xuogram_objects.bat`,
+`prepare_*.bat`, `qt_*.bat`, `seed_cache_keys.bat`, `.gitignore`, `.gitattributes`.
+
+Что **не** в репозитории (`.gitignore`): `tdesktop/`, `out/`, `Libraries/`,
+`ThirdParty/`, `_scratch/`. Это либо чистые клоны, либо результат сборки, либо
+собирается скриптами заново. `tdesktop/` остаётся отдельным репозиторием
+именно ради того, чтобы `git pull` в нём никогда не пересекался с нашими
+коммитами.
+
+Рабочий каталог сборки на диске по-прежнему `E:\moeGram` — переименовывать его
+нельзя, иначе рассыпаются абсолютные пути в CMake-кэше и в `qt_install`. Имя
+проекта в коде — `xuogram`, имя папки — `E:\moeGram`. Внутри tdesktop
+различать нечего: он не знает ни о какой обвязке.
+
+**Что осталось за мной:** сам push. На этой машине у git не настроены
+`user.name`/`user.email`/`credential.helper`, а токен я у вас не запрашиваю.
+Репозиторий собран, закоммичен и готов — достаточно один раз выполнить:
+
+```
+cd E:\moeGram
+git push -u origin main
+```
+
+Git Credential Manager (он установлен) сам откроет окно входа GitHub.
+
+---
+
+## 9. Итог по открытым вопросам
+
+| Вопрос | Ответ |
+|---|---|
+| `dev` или `master` | `dev` |
+| коммитить ли раскладку в git | да, `github.com/m4rker20-rgb/xuogram` |
+| меню плагинов | **пункт в бургер-меню Telegram**, реализовано без патча |
+| `spam_collapse` | оставить честный отказ |
