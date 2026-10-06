@@ -1,0 +1,511 @@
+/*
+ * Мост xuogram к tdesktop — реализация.
+ *
+ * Здесь и только здесь собираются вместе Qt и внутренности Telegram
+ * Desktop. Каждая функция соответствует одному полю HostCallbacks и
+ * написана так, чтобы её можно было вызвать из любого потока: сначала
+ * проверяем GUI-поток, иначе прыгаем в него через InvokeQueued.
+ *
+ * Что осознанно не поддерживается и почему:
+ *
+ *  - Вставка пункта в контекстное меню чата. В этой версии tdesktop
+ *    HistoryView::FillContextMenu() собирает меню императивно и отдаёт его
+ *    вызывающему без точки расширения: ни сигнала, ни broadcast, ни
+ *    регистрации. Поэтому addMenuItem() складывает пункты в список и
+ *    открывает его через showMenu().
+ *  - Пункт в бургер-меню Telegram — наоборот, добавлен: Window::MainMenu
+ *    ловится событием QEvent::ChildAdded, а строка дописывается в его
+ *    контейнер. Отдельный файл burger_menu.cpp, здесь только окно, которое
+ *    он открывает.
+ *  - find_class() всегда возвращает None: у C++ нет типовой информации,
+ *    по которой можно было бы найти «класс org.telegram.messenger.X».
+ *  - HookStrategy.MODIFY / RETURN: аргументы не маршалятся, типы
+ *    неизвестны. Шим один раз предупреждает и идёт дальше.
+ */
+
+#include "tdesktop_bridge.h"
+
+#include "settings_window.h"
+
+#include "core/application.h"
+#include "core/version.h"
+#include "main/main_account.h"
+#include "main/main_session.h"
+#include "settings.h"
+
+#include "apiwrap.h"
+#include "api/api_common.h"
+#include "data/data_peer.h"
+#include "data/data_peer_id.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "history/history.h"
+#include "window/window_controller.h"
+#include "window/window_separate_id.h"
+
+#include "base/invoke_queued.h"
+#include "ui/toast/toast.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/text/text_entity.h"
+#include "window/main_window.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QObject>
+#include <QtCore/QPointer>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QThread>
+#include <QtCore/QTimer>
+#include <QtGui/QIcon>
+#include <QtGui/QPixmap>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QListWidget>
+#include <QtWidgets/QMenu>
+#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QWidget>
+
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace Xuogram {
+namespace {
+
+// --------------------------------------------------------------------------
+// Мелочи
+// --------------------------------------------------------------------------
+
+// Контекст для InvokeQueued. Должен жить дольше любого отложенного вызова,
+// поэтому он статический и никогда не удаляется.
+class BridgeContext : public QObject {
+};
+
+BridgeContext *bridgeContext() {
+	static BridgeContext context;
+	return &context;
+}
+
+bool onUiThread() {
+	return QThread::currentThread() == QCoreApplication::instance()->thread();
+}
+
+// Прогнать fn в GUI-потоке и дождаться результата. Возвращает false, если
+// GUI-поток недоступен: до старта цикла событий Qt::BlockingQueuedConnection
+// вечно ждал бы, а приложение ещё даже не создало QApplication.
+template <typename Fn>
+bool withUiThread(Fn fn) {
+	if (!QCoreApplication::instance()) {
+		return false;
+	}
+	if (onUiThread()) {
+		fn();
+		return true;
+	}
+	QObject *context = bridgeContext();
+	QMetaObject::invokeMethod(
+		context,
+		[=] { fn(); },
+		Qt::BlockingQueuedConnection);
+	return true;
+}
+
+Main::Session *primarySession() {
+	if (!Core::IsAppLaunched()) {
+		return nullptr;
+	}
+	return Core::App().maybePrimarySession();
+}
+
+QString userNameFor(quint64 userId) {
+	Main::Session *session = primarySession();
+	if (!session) {
+		return QString();
+	}
+	PeerData *peer = session->data().peerLoaded(peerFromUser(UserId(userId)));
+	return peer ? peer->name() : QString();
+}
+
+QString userPhoneFor(quint64 userId) {
+	Main::Session *session = primarySession();
+	if (!session) {
+		return QString();
+	}
+	if (session->userId().bare == userId) {
+		return session->user()->phone();
+	}
+	UserData *user = session->data().userLoaded(UserId(userId));
+	return user ? user->phone() : QString();
+}
+
+bool userFlagFor(quint64 userId, bool (PeerData::*getter)() const) {
+	Main::Session *session = primarySession();
+	if (!session) {
+		return false;
+	}
+	PeerData *peer = session->data().peerLoaded(peerFromUser(UserId(userId)));
+	return peer ? (peer->*getter)() : false;
+}
+
+// --------------------------------------------------------------------------
+// Окно меню плагинов
+// --------------------------------------------------------------------------
+//
+// Контекстное меню чата расширить нельзя (см. комментарий в начале файла),
+// поэтому пункты живут в своём окне. Оно своё, родное Qt — ровно то, что
+// просил пользователь: «оставить десктоп интерфейс, адаптация под ПК — задача
+// разработчика плагина». Достать до окна можно и из пункта бургер-меню.
+
+// Ставятся PluginHost через setBridgeMenuAction/setBridgeSettingsOpener.
+// Мост к tdesktop о Python не знает и не должен знать.
+std::function<void(quint32)> g_menuAction;
+std::function<void(quint32)> g_openSettings;
+
+struct MenuEntry {
+	quint32 id = 0;
+	quint32 pluginId = 0;
+	int kind = 0;
+	QString text;
+	QString icon;
+};
+
+std::mutex g_menuMutex;
+std::vector<MenuEntry> g_menu;
+quint32 g_menuNextId = 1;
+
+QPointer<QDialog> g_menuDialog;
+
+void rebuildMenuWindow() {
+	if (!g_menuDialog) {
+		return;
+	}
+	auto list = g_menuDialog->findChild<QListWidget *>();
+	if (!list) {
+		return;
+	}
+	list->clear();
+	const std::lock_guard lock(g_menuMutex);
+	for (const MenuEntry &entry : g_menu) {
+		auto item = new QListWidgetItem(entry.text, list);
+		item->setData(Qt::UserRole, static_cast<qulonglong>(entry.id));
+	}
+}
+
+void onMenuItemActivated(QListWidgetItem *item) {
+	if (!item) {
+		return;
+	}
+	const auto handle = static_cast<quint32>(
+		item->data(Qt::UserRole).toULongLong());
+	if (handle && g_menuAction) {
+		g_menuAction(handle);
+	}
+}
+
+} // namespace
+
+// Открыть окно с пунктами, которые плагины зарегистрировали через
+// addMenuItem. Зовётся и из Python (callbacks.showMenu), и из пункта
+// бургер-меню (burger_menu.cpp), поэтому живёт на уровне namespace.
+void showPluginMenuWindow() {
+	if (g_menuDialog) {
+		g_menuDialog->show();
+		g_menuDialog->raise();
+		g_menuDialog->activateWindow();
+		return;
+	}
+	auto dialog = std::make_unique<QDialog>();
+	dialog->setWindowTitle(QCoreApplication::translate(
+		"xuogram", "xuogram plugins"));
+	dialog->resize(320, 400);
+	auto list = new QListWidget(dialog.get());
+	auto layout = new QVBoxLayout(dialog.get());
+	layout->addWidget(list);
+	QObject::connect(list, &QListWidget::itemActivated,
+					 &onMenuItemActivated);
+	QObject::connect(list, &QListWidget::itemDoubleClicked,
+					 &onMenuItemActivated);
+	g_menuDialog = dialog.get();
+	dialog->show();
+	rebuildMenuWindow();
+}
+
+// --------------------------------------------------------------------------
+// Установка callbacks
+// --------------------------------------------------------------------------
+
+void installTDesktopCallbacks(Python::HostCallbacks &callbacks) {
+	// --- версия и пути ---------------------------------------------------
+	// AppVersionStr из core/version.h -- это макрос со строковым литералом,
+	// а не QString, поэтому .data() у него не существует.
+	callbacks.appVersion = [] {
+		return QString::fromLatin1(AppVersionStr);
+	};
+	callbacks.dataPath = [](const QString &name) {
+		const QDir base(cWorkingDir());
+		const QDir dir(name.isEmpty() ? QString() : (u"tdata/"_q + name));
+		return dir.absolutePath();
+	};
+
+	// --- профиль ---------------------------------------------------------
+	callbacks.loggedIn = [] {
+		return primarySession() != nullptr;
+	};
+	callbacks.userName = [](quint64 userId, bool isCurrent) {
+		Main::Session *session = primarySession();
+		if (!session) {
+			return QString();
+		}
+		return isCurrent || !userId
+			? session->user()->name()
+			: userNameFor(userId);
+	};
+	callbacks.userUsername = [](quint64 userId) {
+		Main::Session *session = primarySession();
+		if (!session) {
+			return QString();
+		}
+		UserData *user = session->data().userLoaded(UserId(userId));
+		return user ? user->username() : QString();
+	};
+	callbacks.userPhone = userPhoneFor;
+	callbacks.userPremium = [](quint64 userId) {
+		return userFlagFor(userId, &PeerData::isPremium);
+	};
+	callbacks.userVerified = [](quint64 userId) {
+		return userFlagFor(userId, &PeerData::isVerified);
+	};
+
+	// --- отправка --------------------------------------------------------
+	callbacks.sendText = [](quint64 peerId, const QString &text, bool silent) {
+		bool sent = false;
+		withUiThread([&] {
+			Main::Session *session = primarySession();
+			if (!session || text.isEmpty()) {
+				return;
+			}
+			not_null<History *> history = session->data().history(
+				peerFromUser(UserId(peerId)));
+			Api::SendAction action(history);
+			action.options.silent = silent;
+			Api::MessageToSend message(std::move(action));
+			message.textWithTags = TextWithTags{ text, {} };
+			session->api().sendMessage(std::move(message));
+			sent = true;		});
+		return sent;
+	};
+
+	// --- уведомления -----------------------------------------------------
+	callbacks.bulletin = [](const QString &text) {
+		withUiThread([&] {
+			Ui::Toast::Show(text);
+		});
+	};
+
+	// --- диалоги ---------------------------------------------------------
+	callbacks.showDialog = [](const QString &title,
+							 const QString &text,
+							 const QStringList &buttons) {
+		int result = -1;
+		withUiThread([&] {
+			QStringList labels = buttons;
+			QMessageBox box;
+			box.setWindowTitle(title);
+			box.setText(text);
+			box.setTextFormat(Qt::PlainText);
+			if (labels.isEmpty()) {
+				// QDialogButtonBox::Ok -- это перечисление, а не QString,
+				// поэтому кнопку добавляем напрямую.
+				box.addButton(QMessageBox::Ok);
+			} else {
+				for (const QString &label : labels) {
+				box.addButton(label, QMessageBox::AcceptRole);
+			}
+			}
+			box.exec();
+			for (int i = 0; i != box.buttons().size(); ++i) {
+				if (box.buttonRole(box.buttons().at(i))
+					== QMessageBox::AcceptRole) {
+					result = i;
+					break;
+				}
+			}
+		});
+		return result;
+	};
+
+	callbacks.choose = [](const QString &title, const QStringList &items) {
+		int result = -1;
+		withUiThread([&] {
+			QDialog dialog;
+			dialog.setWindowTitle(title);
+			auto list = new QListWidget(&dialog);
+			list->addItems(items);
+			list->setCurrentRow(0);
+			auto buttons = new QDialogButtonBox(
+				QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+			QObject::connect(buttons, &QDialogButtonBox::accepted,
+							 &dialog, &QDialog::accept);
+			QObject::connect(buttons, &QDialogButtonBox::rejected,
+							 &dialog, &QDialog::reject);
+			auto layout = new QVBoxLayout(&dialog);
+			layout->addWidget(list);
+			layout->addWidget(buttons);
+			if (dialog.exec() == QDialog::Accepted) {
+				result = list->currentRow();
+			}
+		});
+		return result;
+	};
+
+	// --- меню плагинов ---------------------------------------------------
+	callbacks.addMenuItem = [](quint32 pluginId, int kind,
+							  const QString &text, const QString &icon) {
+		quint32 id = 0;
+		withUiThread([&] {
+			const std::lock_guard lock(g_menuMutex);
+			MenuEntry entry;
+			entry.id = g_menuNextId++;
+			entry.pluginId = pluginId;
+			entry.kind = kind;
+			entry.text = text;
+			entry.icon = icon;
+			g_menu.push_back(entry);
+			id = entry.id;
+		});
+		rebuildMenuWindow();
+		return id;
+	};
+	callbacks.removeMenuItem = [](quint32 itemId) {
+		bool removed = false;
+		withUiThread([&] {
+			const std::lock_guard lock(g_menuMutex);
+			for (auto it = g_menu.begin(); it != g_menu.end(); ++it) {
+				if (it->id != itemId) {
+					continue;
+				}
+				g_menu.erase(it);
+				removed = true;
+				break;
+			}
+		});
+		rebuildMenuWindow();
+		return removed;
+	};
+	callbacks.showMenu = [] {
+		withUiThread([] { showPluginMenuWindow(); });
+	};
+
+	// --- окна ------------------------------------------------------------
+	callbacks.activeWindowTitle = [] {
+		QString title;
+		withUiThread([&] {
+			Window::Controller *window = Core::App().activeWindow();
+			if (window) {
+				title = window->widget()->windowTitle();
+			}
+		});
+		return title;
+	};
+	callbacks.activeChatPeerId = [](quint64 fallback) {
+		// В этой версии tdesktop нет доступа к «текущему чату» из кода
+		// вне самого виджета чата: Window::SessionController не отдаёт
+		// текущий PeerData, а HistoryView::Element доступен только из
+		// GUI-кода самого списка. Полноценное решение требует правки
+		// tdesktop, поэтому возвращаем переданный запасной id и не
+		// притворяемся, что знаем ответ.
+		return fallback;
+	};
+
+	callbacks.openSettings = [](quint32 pluginId) {
+		if (g_openSettings) {
+			g_openSettings(pluginId);
+		}
+	};
+
+	// --- тосты и окна ----------------------------------------------------
+	// kind и timeout приходят из BulletinHelper плагинов. tdesktop рисует
+	// только текст (иконок success/error/info в UI нет — см. docs), а
+	// длительность задаётся Toast::Config, поэтому аргументы не
+	// используются. Отказов тут нет: тост мы показать можем.
+	callbacks.showBulletin = [](const QString &text, const QString &, int) {
+		withUiThread([&] { Ui::Toast::Show(text); });
+	};
+
+	callbacks.activeWindow = [] {
+		QHash<QString, QVariant> result;
+		QString title;
+		bool primary = false;
+		quint64 separateType = 0;
+		withUiThread([&] {
+			if (!Core::IsAppLaunched()) {
+				return;
+			}
+			Window::Controller *window = Core::App().activeWindow();
+			if (!window) {
+				return;
+			}
+			title = window->widget()->windowTitle();
+			primary = window->widget()->isPrimary();
+			// Window::SeparateId — не число, а структура с указателями;
+			// единственное, что честно в неё вытаскивается, — тип окна.
+			separateType = static_cast<quint64>(
+				window->widget()->id().type);
+		});
+		result.insert(QStringLiteral("title"), title);
+		result.insert(QStringLiteral("is_primary"), primary);
+		result.insert(QStringLiteral("separate_type"),
+					  static_cast<qulonglong>(separateType));
+		return result;
+	};
+
+	callbacks.scheduleOnUiThread = [](const std::function<void()> &fn,
+									  int delayMs) {
+		if (!bridgeContext()) {
+			return false;
+		}
+		if (delayMs <= 0) {
+			QTimer::singleShot(0, bridgeContext(), fn);
+		} else {
+			QTimer::singleShot(delayMs, bridgeContext(), fn);
+		}
+		return true;
+	};
+
+	// --- настройки плагинов ----------------------------------------------
+	// settings_model.py строит страницу и отдаёт её одним словарём; окно
+	// рисуется на голом Qt (см. settings_window.h — почему не lib_ui).
+	callbacks.showSettingsPage = [](const Python::SettingsPage &page) {
+		withUiThread([&] { showPluginSettingsPage(page); });
+	};
+}
+
+void setBridgeMenuAction(std::function<void(quint32)> action) {
+	g_menuAction = std::move(action);
+}
+
+void setBridgeSettingsOpener(std::function<void(quint32)> opener) {
+	g_openSettings = std::move(opener);
+}
+
+void closeBridgeWindows() noexcept {
+	// Окно настроек держит в Python реестр страниц: при выгрузке плагинов
+	// его надо закрыть, иначе те страницы утекут.
+	closePluginSettingsWindow();
+	if (g_menuDialog) {
+		g_menuDialog->close();
+		g_menuDialog = nullptr;
+	}
+	const std::lock_guard lock(g_menuMutex);
+	g_menu.clear();
+}
+
+} // namespace Xuogram
