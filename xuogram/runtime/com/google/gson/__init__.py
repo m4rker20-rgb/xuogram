@@ -6,7 +6,7 @@ Android-specific parts (``JsonParser`` streaming helpers, ``@SerializedName``
 field-name rewriting) are the only gaps and they are approximated here so
 plugin code that decodes Telegram JSON keeps working.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

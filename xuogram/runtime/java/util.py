@@ -4,7 +4,7 @@
 implementations over the standard library - plugins use them for formatting,
 scheduling and small keyed collections, all of which map cleanly to Python.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ constructing it never fails and every field access returns ``None``.
 :class:`NotificationCenter` (in ``org.telegram.messenger``) is the real event
 bus plugins subscribe to; this module only provides the TL types.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

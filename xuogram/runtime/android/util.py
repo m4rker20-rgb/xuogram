@@ -4,7 +4,7 @@
 ``applyDimension``; :class:`DisplayMetrics` is a plain record that the host
 fills in.  Nothing else from the Android utility library is emulated.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

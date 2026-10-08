@@ -9,6 +9,10 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include <QString>
 
+#include <atomic>
+#include <memory>
+#include <thread>
+
 namespace Xuogram {
 
 // Оркестратор: поднимает CPython, отдаёт мосту host-колбэки и просит
@@ -43,10 +47,21 @@ private:
 
 	bool bringUpInterpreter();
 	void loadEverything();
+	void startLoader();
 
 	bool _ready = false;
 	QString _error;
 	int _nextPluginId = 1;
+
+	// Признаки жизни потока загрузки.
+	//
+	// Сам объект QThread хранить нельзя: QThread::create() сам удаляет его по
+	// сигналу finished, и указатель на него стал бы висячим ровно тогда, когда
+	// он ещё нужен. Поэтому состояние храним сами, а поток живёт ровно до
+	// конца loadEverything().
+	std::atomic<bool> _loading = { false };
+	std::atomic<bool> _loadDone = { true };
+	std::unique_ptr<std::thread> _loader;
 };
 
 } // namespace Xuogram

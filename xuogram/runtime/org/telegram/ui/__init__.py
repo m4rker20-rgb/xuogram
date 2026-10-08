@@ -4,5 +4,5 @@ Android plugins import UI classes from ``org.telegram.ui.*``.  xuogram ships
 Python stand-ins so those imports succeed; the UI classes themselves are
 records and unsupported stubs, because the desktop client owns its own window.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """

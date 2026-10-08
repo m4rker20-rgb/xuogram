@@ -15,7 +15,7 @@ accounts, real HTTP) raises :class:`~java.UnsupportedOperation` with a message
 that says what to do instead.  ``TLRPC`` is re-exported from
 ``org.telegram.tgnet`` so plugins can keep importing it from either place.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ __all__ = [
 ]
 
 #: Documentation pointer shared by every module in the compatibility layer.
-README_PATH = "E:\\xuogram\\xuogram\\runtime\\README.md"
+README_PATH = "E:\\moeGram\\xuogram\\runtime\\README.md"
 
 
 #: Every messenger singleton is reflectively resolvable.  Android plugins reach

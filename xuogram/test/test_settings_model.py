@@ -7,7 +7,7 @@ and keeps the reverse channel (apply_change / activate_row / refresh /
 release) working.  Everything here drives the module directly, with a fake
 xuogram_native standing in for the C++ host.
 
-Run:  python E:\\xuogram\\xuogram\\test\\test_settings_model.py
+Run:  python E:\\moeGram\\xuogram\\test\\test_settings_model.py
 """
 
 import os

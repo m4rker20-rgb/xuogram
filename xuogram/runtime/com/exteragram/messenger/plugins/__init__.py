@@ -6,7 +6,7 @@ announce a plugin being loaded.  xuogram owns its own plugin host, so the
 controller here is a small in-memory registry that works for reading and
 raising clearly when a plugin tries to drive the Android settings UI.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

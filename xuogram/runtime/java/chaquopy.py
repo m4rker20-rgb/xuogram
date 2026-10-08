@@ -5,7 +5,7 @@ Several Android plugins are written for Chaquopy and import ``dynamic_proxy``
 same pure-Python helpers that ``java`` exposes, so the imports succeed and the
 proxy classes are usable as ordinary Python base classes.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

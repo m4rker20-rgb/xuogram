@@ -6,7 +6,7 @@ them again.  Nothing is drawn - there is no Android canvas - but plugin code
 that builds a background and then reads it back keeps working, which is the
 only thing plugins actually do with these objects.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ row.  In xuogram there is no such list to render into, but :class:`PluginCell`'s
 row factory and the delegate objects are harmless data, so they are real records
 - a plugin that builds one keeps running until it tries to present the screen.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

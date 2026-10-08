@@ -4,7 +4,7 @@
 exposes the Java accessors plugins use.  Opening a stream is refused - xuogram
 plugins have no business doing socket I/O; the host decides networking.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

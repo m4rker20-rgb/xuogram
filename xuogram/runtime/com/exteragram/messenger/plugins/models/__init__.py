@@ -6,7 +6,7 @@ tag - so they are real here too: constructing one and reading its fields back
 works, which is all the settings hooks do before they hand the item to a list
 that xuogram never renders.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

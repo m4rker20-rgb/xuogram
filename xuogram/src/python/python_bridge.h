@@ -22,6 +22,11 @@
 #include <functional>
 #include <vector>
 
+// Опережающее объявление состояния потока CPython. Нужен только чтобы
+// хранить указатель в GilScope; сам Python.h в заголовок не тащим —
+// иначе он потянет за собой половину интерпретатора во все .cpp файлы.
+struct _ts;
+
 namespace Xuogram {
 namespace Python {
 
@@ -160,6 +165,43 @@ struct HostCallbacks {
 };
 
 void setHostCallbacks(HostCallbacks callbacks) noexcept;
+
+// -------------------------------------------------------------------------
+// GilScope — временный отпуск GIL.
+//
+// Зачем он вообще нужен. Мы входим в C++ из Python, а значит держим GIL.
+// Если здесь заблокироваться на другом потоке, а тот поток должен войти в
+// Python (PyGILState_Ensure), получается взаимоблокировка:
+//
+//   поток A (загрузка плагинов)          поток B (GUI, Qt)
+//   держит GIL                             ждёт GIL
+//   ждёт поток B                          ждёт поток A
+//
+// Каждая сторона делает единственно правильное с её стороны действие, и
+// поэтому баг не виден ни в одном логе. Лечится единственным способом: на
+// время ожидания GIL отпускаем (PyEval_SaveThread), а по возвращении
+// забираем обратно (PyEval_RestoreThread).
+//
+// RAII, а не пара ручных вызовов: забытый RestoreThread оставляет поток без
+// GIL, и следующий же Python-вызов падает с «Python GILState TLS not found».
+// -------------------------------------------------------------------------
+class GilScope {
+public:
+	// active=true — отпустить GIL, если он у нас сейчас есть.
+	// Если GIL не наш (мы в GUI-потоке) или интерпретатор не поднят —
+	// ничего не делаем, и released() вернёт false.
+	explicit GilScope(bool active);
+	~GilScope();
+
+	[[nodiscard]] bool released() const { return _released; }
+
+	GilScope(const GilScope &) = delete;
+	GilScope &operator=(const GilScope &) = delete;
+
+private:
+	_ts *_state = nullptr;
+	bool _released = false;
+};
 
 // Каталог с нашими .py-шимками: base_plugin, hook_utils, org.telegram.* ...
 void setRuntimePath(const QString &path) noexcept;

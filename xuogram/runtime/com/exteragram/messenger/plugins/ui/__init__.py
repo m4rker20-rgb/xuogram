@@ -9,7 +9,7 @@ The submodules ``components`` (cell delegates) and ``components.templates``
 (reusable row templates) are packages of their own, exactly as in the ExteraGram
 plugin SDK.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

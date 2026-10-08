@@ -4,7 +4,7 @@ Two things live here.  :class:`BuildConfig` reports *the host the plugin is
 actually running on* - see its docstring for why that is the honest answer on
 xuogram.  The ``plugins`` subpackage below carries the plugin-host surface.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

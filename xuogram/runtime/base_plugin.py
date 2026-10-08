@@ -9,7 +9,7 @@ Only what actually runs on a desktop client lives here.  Anything that is
 Android-specific is deliberately absent rather than silently broken — see
 ``java``/``android``/``org.telegram`` packages for the honest stubs.
 
-README: ``E:\\xuogram\\xuogram\\runtime\\README.md``
+README: ``E:\\moeGram\\xuogram\\runtime\\README.md``
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ attribute resolves to a constructible
 :class:`~org.telegram.tgnet.TLObject` subclass, so plugin code that annotates
 types or builds requests keeps importing cleanly.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

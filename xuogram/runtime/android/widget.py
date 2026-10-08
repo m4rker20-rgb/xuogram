@@ -6,7 +6,7 @@ computes layout numbers still evaluates, and :class:`Toast` degrades to a host
 log line instead of raising - it is the one widget whose whole purpose is
 "tell the user something".
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

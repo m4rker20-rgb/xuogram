@@ -6,7 +6,7 @@ plugins parse and compose colours with it constantly - and :class:`Typeface`
 only exposes its constants.  Everything else (Bitmap, Canvas, Paint, ...)
 resolves to a labelled unsupported stub instead of an ``AttributeError``.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

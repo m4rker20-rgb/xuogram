@@ -24,7 +24,7 @@ of ``prepare.py`` (everything before the final ``runStages()`` call), then
 writes the key for each named stage.
 
 tdesktop is never modified — this lives in xuogram/tools and only writes into
-``E:\\xuogram\\ThirdParty``.
+``E:\\moeGram\\ThirdParty``.
 
     python xuogram\\tools\\seed_prepare_key.py qt6 silent jom
 """

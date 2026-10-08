@@ -9,7 +9,7 @@ passed to a settings API.
 
 ``android/__init__.py`` exposes this namespace as the attribute ``android.R``.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

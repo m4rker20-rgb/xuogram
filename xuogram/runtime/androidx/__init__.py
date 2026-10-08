@@ -5,7 +5,7 @@ here.  Everything unknown resolves to a labelled stub rather than an
 ``ImportError``, so a plugin can still be *loaded* and the author can see what
 xuogram lacks.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

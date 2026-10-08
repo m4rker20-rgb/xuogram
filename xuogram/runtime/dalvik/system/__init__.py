@@ -5,7 +5,7 @@ so plugin imports resolve, and every operation raises
 :class:`~java.UnsupportedOperation` with a clear "rewrite this for the desktop
 client" message.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

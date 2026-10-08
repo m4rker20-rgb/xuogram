@@ -5,7 +5,7 @@ lay out a xuogram activity.  The class exists so ``from org.telegram.ui
 .ChatActivity import ChatActivity`` resolves, and constructing it raises with a
 message that names the host bridge instead.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

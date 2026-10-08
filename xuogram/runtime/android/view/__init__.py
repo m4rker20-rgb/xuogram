@@ -6,7 +6,7 @@ Classes here therefore keep their constants (so layout maths in a plugin still
 evaluates) but refuse to be constructed with
 :class:`java.UnsupportedOperation`.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

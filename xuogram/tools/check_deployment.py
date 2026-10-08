@@ -31,7 +31,9 @@ ALWAYS_OK = {
 }
 
 # Не DLL, а обычные системные модули: тоже ищем, но мягко.
-DEFAULT_EXE = r"E:\xuogram\out\RelWithDebInfo\Telegram.exe"
+# Рабочий корень на диске остался E:\moeGram: переименование сломало бы
+# абсолютные пути в кэше CMake и Qt. Имя проекта — xuogram, папка — E:\moeGram.
+DEFAULT_EXE = r"E:\moeGram\out\RelWithDebInfo\Telegram.exe"
 
 
 def out(text):

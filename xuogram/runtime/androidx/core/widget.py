@@ -4,7 +4,7 @@ A scroll view is just a scroll view - the padding is data - so
 :class:`NestedScrollView` is a real record.  It is never on screen: xuogram
 gives plugins no view hierarchy, which is why the widget bases raise.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

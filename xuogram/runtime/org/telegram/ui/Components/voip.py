@@ -4,7 +4,7 @@ Call placement lives in the xuogram host, so :class:`VoIPHelper` keeps a small
 record of the last call request and raises with an explicit message when a
 plugin tries to place one.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ the moment a window would actually be needed.
 Creating the types is free; using them is refused.  Nothing raises at import
 time, which is what let ``kangel_plugins_manager`` load at all.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

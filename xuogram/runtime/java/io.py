@@ -5,7 +5,7 @@ persist small files (``ApplicationLoader.getFilesDirFixed()``, theme caches,
 "seen message" markers) keep working on the desktop.  The stream classes are
 thin wrappers over Python file objects.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

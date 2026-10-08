@@ -5,7 +5,7 @@ provides working Python equivalents under the :mod:`java` package, so these
 names simply re-export them: code that says ``dalvik.lang.String`` keeps
 working, and it gets the desktop implementation instead of an error.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

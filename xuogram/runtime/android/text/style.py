@@ -5,7 +5,7 @@ such renderer, but a span is only a small record - a colour, a size, a
 typeface, a URL - so every span here is a real object with real getters.  Plugin
 code that builds a styled message runs unchanged; only the drawing is missing.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

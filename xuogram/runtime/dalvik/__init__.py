@@ -6,7 +6,7 @@ at all, so nothing here can be genuine: every class exists so the import
 succeeds and raises :class:`~java.UnsupportedOperation` with a message that
 says what to rewrite.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

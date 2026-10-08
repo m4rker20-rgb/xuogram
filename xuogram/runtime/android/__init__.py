@@ -8,7 +8,7 @@ The package itself also exposes the resource namespace as ``android.R`` (some
 plugins write ``from android import R``); the object is ``android.R.py``'s
 :class:`~android.R.RBase` instance, not the module.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

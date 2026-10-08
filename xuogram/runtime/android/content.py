@@ -6,7 +6,7 @@ pass intents between their own components, and both work fine on the desktop
 without an Android framework.  :class:`Context` is the shim the host hands to
 plugins and exposes the pieces of Android context that translate.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

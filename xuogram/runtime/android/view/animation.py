@@ -6,7 +6,7 @@ an easing curve gets the same number it would get on a phone.  The animation
 *classes* need a view tree and a frame clock the desktop client does not hand
 to plugins, so they raise instead of pretending to animate.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

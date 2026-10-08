@@ -11,7 +11,7 @@ that does not exist and fail somewhere less obvious, so
 alternative.  The singleton itself is real, so reaching the refusal is
 straightforward.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

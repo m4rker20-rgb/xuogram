@@ -8,7 +8,7 @@ under Android's overlap rule, although no desktop text view draws them.  The
 span types live in :mod:`android.text.style`, which is a submodule because the
 Android SDK declares it that way.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

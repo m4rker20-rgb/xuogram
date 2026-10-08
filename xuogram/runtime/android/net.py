@@ -5,7 +5,7 @@
 ``Uri.Builder`` all the time, and that works on the desktop.  Everything that
 needs the Android connectivity stack raises instead.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -23,6 +23,12 @@ set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=help"
+rem Хвост аргументов без самого действия. %* начинается с %1, поэтому
+rem "xuogram.bat smoke --keep-open" передал бы в smoke_test.py лишнее слово
+rem "smoke" и тот ответил бы unrecognized arguments.
+set "REST="
+if not "%~2"=="" set "REST=%*"
+if defined REST set "REST=%REST:*%~1 =%"
 
 set "NINJA=C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
 set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -132,7 +138,7 @@ rem ---------------------------------------------------------------------------
 :smoke
 rem Live check: launches the built client on a separate profile and
 rem waits for xuogram.log. Never touches your real Telegram profile.
-python "%ROOT%\xuogram\tools\smoke_test.py" %*
+python "%ROOT%\xuogram\tools\smoke_test.py" %REST%
 exit /b %ERRORLEVEL%
 
 rem ---------------------------------------------------------------------------

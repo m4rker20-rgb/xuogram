@@ -4,5 +4,5 @@ Android plugins import ``org.telegram.*``; xuogram provides pure-Python stand-in
 so those imports succeed on a desktop with no JVM.  This package exists only to
 anchor the ``org.telegram`` namespace.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """

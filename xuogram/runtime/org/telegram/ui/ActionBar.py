@@ -10,7 +10,7 @@ The view classes (``ActionBar``, ``BottomSheet``, ``AlertDialog``,
 ``SimpleTextView``) are configuration records: they store the arguments a plugin
 passes and expose them again.  Nothing is rendered.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

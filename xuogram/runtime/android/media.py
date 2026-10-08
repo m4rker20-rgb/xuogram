@@ -5,7 +5,7 @@ audio stack), so :class:`MediaPlayer` keeps a small record of the state a
 plugin sets (``uri``, ``looping``, ``volume``, ``position``) and refuses to
 actually play anything.  Importing this module never raises.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

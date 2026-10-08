@@ -4,7 +4,7 @@ Placeholder module for the bot-related generated TL classes.  Any attribute
 resolves to a constructible :class:`~org.telegram.tgnet.TLObject` subclass, so
 ``TL_bots.BotCommand(command="start", description="go")`` works without a JVM.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

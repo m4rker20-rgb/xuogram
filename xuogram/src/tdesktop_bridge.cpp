@@ -57,6 +57,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QSemaphore>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtGui/QIcon>
@@ -101,6 +102,12 @@ bool onUiThread() {
 // Прогнать fn в GUI-потоке и дождаться результата. Возвращает false, если
 // GUI-поток недоступен: до старта цикла событий Qt::BlockingQueuedConnection
 // вечно ждал бы, а приложение ещё даже не создало QApplication.
+//
+// Ждём сами на семафоре, а не встроенным BlockingQueuedConnection, ровно по
+// той же причине, что и в plugin_host.cpp: встроенный блокировщик не даёт
+// освободить GIL на время ожидания, и любая задача, которой нужен Python,
+// взаимоблокируется. Здесь Python не нужен, но бесконечное ожидание всё
+// равно замораживает приложение, поэтому потолок стоит.
 template <typename Fn>
 bool withUiThread(Fn fn) {
 	if (!QCoreApplication::instance()) {
@@ -111,11 +118,19 @@ bool withUiThread(Fn fn) {
 		return true;
 	}
 	QObject *context = bridgeContext();
-	QMetaObject::invokeMethod(
-		context,
-		[=] { fn(); },
-		Qt::BlockingQueuedConnection);
-	return true;
+	// Семафор в shared_ptr: задача может остаться в очереди, если мы уйдём
+	// по таймауту, и позже обратится к уже разрушенному стековому объекту.
+	auto done = std::make_shared<QSemaphore>(0);
+	if (!QMetaObject::invokeMethod(
+			context,
+			[=] {
+				fn();
+				done->release();
+			},
+			Qt::QueuedConnection)) {
+		return false;
+	}
+	return done->tryAcquire(1, 5000);
 }
 
 Main::Session *primarySession() {

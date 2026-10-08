@@ -5,7 +5,7 @@ AyuGram is an Android Telegram fork.  Plugins written for it import
 xuogram is neither AyuGram nor an APK, so this package exists to answer that
 question honestly rather than to impersonate another client.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

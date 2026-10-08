@@ -19,11 +19,15 @@ the Free Software Foundation, either version 3 of the License, or
 #include <QtCore/QFile>
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
+#include <QtCore/QSemaphore>
 #include <QtCore/QTextStream>
 #include <QtCore/QThread>
+#include <QtCore/QTimer>
 #include <QtCore/QMetaObject>
 
 #include <functional>
+#include <memory>
+#include <thread>
 
 #ifdef Q_OS_WIN
 #include <Windows.h>
@@ -37,6 +41,13 @@ QMutex g_logMutex;
 QString g_logPath;
 
 constexpr auto kTag = "[xuogram] ";
+
+// Сколько ждём GUI-поток, прежде чем признать задачу потерянной.
+//
+// Потолок, а не запас прочности: без него один зависший GUI-поток намертво
+// замораживает загрузку плагинов и приложение выглядит сломанным. С
+// потолком худшее — задача вернётся false, плагин это увидит и продолжит.
+constexpr int kUiWaitMs = 5000;
 
 // Ранний bootstrap намеренно ограничивает поиск DLL (см. xuogram_force.h):
 // без этого встроенный CPython подхватил бы чужую python3xx.dll из PATH.
@@ -149,8 +160,39 @@ bool Host::bringUpInterpreter() {
 			task();
 			return true;
 		}
-		return QMetaObject::invokeMethod(app, [task] { task(); },
-										Qt::BlockingQueuedConnection);
+
+		// Очередь вместо блокировки Qt: Qt-версия ждёт внутри
+		// invokeMethod, а нам нужно ещё и отпустить GIL на этом ожидании
+		// (см. GilScope). Поэтому ждём сами, на семафоре.
+		//
+		// Семафор в shared_ptr, а не на стеке: если GUI-поток не выполнит
+		// задачу и мы уйдём по таймауту, задача останется в его очереди и
+		// позже обратится к уже разрушенному стековому объекту.
+		auto done = std::make_shared<QSemaphore>(0);
+		const auto posted = QMetaObject::invokeMethod(
+			app,
+			[task, done] {
+				task();
+				done->release();
+			},
+			Qt::QueuedConnection);
+		if (!posted) {
+			return false;
+		}
+		{
+			// GIL отпускаем на всё время ожидания: иначе GUI-поток не сможет
+			// войти в Python и выполнить task, а мы не сможем дождаться его.
+			// Именно так выглядел баг с auto_otvet, который грузился вечно.
+			Python::GilScope unlock(true);
+			if (!done->tryAcquire(1, kUiWaitMs)) {
+				qWarning().noquote()
+					<< kTag
+					<< "GUI-поток не ответил за"
+					<< kUiWaitMs << "мс — задача осталась в очереди";
+				return false;
+			}
+		}
+		return true;
 	};
 	// Профиль, отправка, тосты, диалоги, меню и окна — всё это знает
 	// внутренности tdesktop и потому живёт в tdesktop_bridge.cpp.
@@ -208,17 +250,95 @@ void Host::start() {
 	if (!bringUpInterpreter()) {
 		return;
 	}
-	loadEverything();
 	_ready = true;
+
+	// Загрузка плагинов — в отдельном потоке, и это не оптимизация, а
+	// требование корректности.
+	//
+	// Плагины общаются с хостом из своих собственных потоков. Такой запрос
+	// уходит в GUI-поток очередью и ждёт ответа, потому что ответ — это,
+	// например, заголовок активного окна, а его взять можно только в
+	// GUI-потоке.
+	//
+	// Пока плагины грузятся в GUI-потоке, ответа не будет: тот занят
+	// загрузкой. Это не гипотеза, это воспроизводится на chatlist_customizer:
+	//   GUI-поток:  load_all -> on_plugin_loaded -> Thread.start() -> ждёт поток
+	//   поток:      Thread.run -> client_utils.get_last_fragment()
+	//                           -> _native.active_window()
+	//                           -> запрос в GUI-поток
+	// Оба ждут друг друга, и приложение живёт, но лог замирает на шестом
+	// плагине из шестнадцати.
+	//
+	// Отдельный поток загрузки снимает эту взаимоблокировку: GUI-поток
+	// свободен и отвечает на запросы плагинов сразу. Обратная сторона —
+	// плагины грузятся уже после старта клиента, поэтому подпись пункта меню
+	// «xuogram · N (M)» появляется через секунду-две. Это видно и полезно.
+	//
+	// Вторую взаимоблокировку снимает GilScope в runOnUiThread: там ждёт уже
+	// не Qt, а мы сами, и GIL на это время отпускается.
+	//
+	// Сам запуск отложен на первый виток цикла событий: когда QTimer
+	// сработает, GUI-поток уже внутри exec() и точно может обслужить
+	// запрос. Раньше он был бы ещё в Startup().
+	//
+	// Host — не QObject, поэтому перегрузки singleShot с контекстом нет:
+	// таймер одноразовый, так что ловить отмену нечего.
+	QTimer::singleShot(0, [this] { startLoader(); });
+}
+
+void Host::startLoader() {
+	if (_loading.exchange(true)) {
+		return;
+	}
+	_loadDone.store(false);
+	writeLog(QStringLiteral("[xuogram] загрузка: создаём поток"));
+
+	// Именно std::thread, а не QThread::create().
+	//
+	// QThread::create() выглядит подходящим, но не работает: он заворачивает
+	// функцию в QueuedConnection-событие, которое должно отработать в цикле
+	// событий нового потока. В нашем клиенте этого цикла не случается —
+	// функция не начинает выполняться вообще (проверено маркерами: «вошли в
+	// поток» в логе так и не появляется). Свой поток без цикла событий ничего
+	// лишнего не тащит, а плагины всё равно общаются с GUI через
+	// callbacks.runOnUiThread, а не через наш поток.
+	_loader = std::make_unique<std::thread>([this] {
+		writeLog(QStringLiteral("[xuogram] загрузка: вошли в поток"));
+		loadEverything();
+		writeLog(QStringLiteral("[xuogram] загрузка: поток закончил"));
+		_loadDone.store(true);
+	});
+	writeLog(QStringLiteral("[xuogram] загрузка: поток создан"));
 }
 
 void Host::stop() noexcept {
 	if (!_ready) {
 		return;
 	}
+	_ready = false;
+
+	// Выгружать Python, пока его ещё трогает поток загрузки, нельзя.
+	if (_loader && _loader->joinable()) {
+		if (!_loadDone.load()) {
+			// Ждём, но не вечно: приложение всё равно выходит.
+			for (int i = 0; i < 300 && !_loadDone.load(); ++i) {
+				QThread::msleep(50);
+			}
+		}
+		if (!_loadDone.load()) {
+			qWarning().noquote()
+				<< kTag
+				<< "поток загрузки не завершился — выгрузка плагинов пропущена";
+			// join() не вызываем: std::thread в состоянии terminate это
+			// аварийное завершение процесса, что хуже пропущенной выгрузки.
+			return;
+		}
+		_loader->join();
+	}
+	_loader.reset();
+
 	Python::unloadAll();
 	closeBridgeWindows();
-	_ready = false;
 }
 
 bool Host::reload(const QString &pluginId) {

@@ -5,7 +5,7 @@ running on desktop CPython.  :class:`Opcode` keeps the handful of constants
 plugins print, :class:`Instruction` records its operands so inspection code does
 not crash, and anything that would actually execute bytecode raises.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

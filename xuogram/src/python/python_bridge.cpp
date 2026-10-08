@@ -48,6 +48,26 @@ namespace Python {
 
 namespace hk = hooks;
 
+// Определения GilScope — до анонимного пространства: класс объявлен в
+// Xuogram::Python, и определять его в namespace {} нельзя (C2888).
+GilScope::GilScope(bool active)
+: _released(active && Py_IsInitialized() && PyGILState_Check() == 1) {
+	if (_released) {
+		_state = PyEval_SaveThread();
+	}
+}
+
+GilScope::~GilScope() {
+	if (_state) {
+		// Порядок важен: сначала забираем GIL, потом чистим флаг — иначе
+		// повторный вход в деструктор (если он случится) уже ничего не сделает.
+		auto *state = _state;
+		_state = nullptr;
+		_released = false;
+		PyEval_RestoreThread(state);
+	}
+}
+
 namespace {
 
 struct Binding {
@@ -69,11 +89,23 @@ bool g_ready = false;
 // с AttributeError на None.
 PyObject *g_manager = nullptr;
 
+// Писать в лог хоста, если колбэк ещё установлен. Отдельная мелочь, но без
+// неё нечем поймать зависание: qInfo() у tdesktop по умолчанию гасится,
+// а writeLog() живёт в другом слое.
+std::function<void(const QString &)> hostLog() {
+	return g_host.log;
+}
+
+} // namespace
+
 // --- объекты вместо символов данных ---------------------------------------
 // См. python_no_data.h: python313.dll подключена отложенно, а /DELAYLOAD
 // не поддерживает символы данных. Все нужные объекты лежат в builtins/types,
 // поэтому берём их один раз и держим сильные ссылки на всё время жизни
 // интерпретатора.
+
+namespace {
+
 PyObject *g_none = nullptr;
 PyObject *g_true = nullptr;
 PyObject *g_false = nullptr;
@@ -1326,18 +1358,25 @@ bool initialize(const QString &pythonHome) {
 	// CPython освободит чужой блок менеджером pymalloc, и процесс упадёт с
 	// STATUS_HEAP_CORRUPTION (0xC0000374) уже на выходе — без всяких
 	// сообщений. Оба поля обязаны быть выделены через PyMem_RawMalloc.
+	// То же касается config.executable.
+	const std::wstring executable = home + L"/python.exe";
 	wchar_t *homeBuffer = static_cast<wchar_t *>(
 		PyMem_RawMalloc((home.size() + 1) * sizeof(wchar_t)));
 	wchar_t *programBuffer = static_cast<wchar_t *>(
 		PyMem_RawMalloc((11) * sizeof(wchar_t)));
-	if (!homeBuffer || !programBuffer) {
+	wchar_t *executableBuffer = static_cast<wchar_t *>(
+		PyMem_RawMalloc((executable.size() + 1) * sizeof(wchar_t)));
+	if (!homeBuffer || !programBuffer || !executableBuffer) {
 		PyMem_RawFree(homeBuffer);
 		PyMem_RawFree(programBuffer);
+		PyMem_RawFree(executableBuffer);
 		g_error = "out of memory while building PyConfig";
 		return false;
 	}
 	std::memcpy(homeBuffer, home.c_str(), (home.size() + 1) * sizeof(wchar_t));
 	std::memcpy(programBuffer, L"python.exe", 11 * sizeof(wchar_t));
+	std::memcpy(executableBuffer, executable.c_str(),
+				(executable.size() + 1) * sizeof(wchar_t));
 
 	PyConfig config;
 	PyConfig_InitIsolatedConfig(&config);
@@ -1349,6 +1388,12 @@ bool initialize(const QString &pythonHome) {
 	config.use_environment = 0;
 	config.program_name = programBuffer;
 	config.home = homeBuffer;
+	// sys.executable обязан указывать на python.exe рядом с интерпретатором,
+	// а не на образ нашего процесса. Иначе sys.executable == Telegram.exe,
+	// и любой subprocess из плагина (pip install, python -m ...) запускает
+	// клиент заново как интерпретатор — так kangel_plugins_manager ставил
+	// себя командой `Telegram.exe -m pip install ...`.
+	config.executable = executableBuffer;
 	config.module_search_paths_set = 1;
 	PyWideStringList_Append(&config.module_search_paths, home.c_str());
 	PyWideStringList_Append(&config.module_search_paths, libPath.c_str());
@@ -1386,7 +1431,14 @@ bool ensureManager(QString *error) {
 	}
 	g_error.clear();
 
+	// Маркеры записи в лог: без них зависание неотличимо от «просто ещё грузит».
+	if (const auto host = hostLog(); host) {
+		host(QStringLiteral("[xuogram/py] ensureManager: беру GIL"));
+	}
 	PyGILState_STATE gil = PyGILState_Ensure();
+	if (const auto host = hostLog(); host) {
+		host(QStringLiteral("[xuogram/py] GIL взят"));
+	}
 	bool ok = false;
 	if (!g_manager) {
 		// runtime/ лежит в module_search_paths (его туда кладёт initialize),
@@ -1410,6 +1462,10 @@ bool ensureManager(QString *error) {
 	}
 	PyGILState_Release(gil);
 
+	if (const auto host = hostLog(); host) {
+		host(QStringLiteral("[xuogram/py] ensureManager: отпустил GIL, ok=%1")
+				.arg(ok ? 1 : 0));
+	}
 	if (error) {
 		*error = takeError();
 	}

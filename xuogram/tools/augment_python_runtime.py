@@ -1,7 +1,7 @@
 """Turn the ``prepare.py`` venv into a self-contained CPython runtime.
 
 ``prepare.py`` stage 3 runs ``python -m venv python`` under
-``E:\\xuogram\\ThirdParty\\python``.  A venv is fine for running scripts, but
+``E:\\moeGram\\ThirdParty\\python``.  A venv is fine for running scripts, but
 it is **not** a CPython installation:
 
 * no ``include/``  -> nothing to compile against, and no ``Python.h`` for our
@@ -15,7 +15,7 @@ it is **not** a CPython installation:
 * no ``Lib/`` / ``DLLs/`` -> no standard library of its own.
 
 This script copies those pieces in from a real CPython 3.13/3.14 install, so
-``E:\\xuogram\\ThirdParty\\python`` can be used both as the venv prepare.py
+``E:\\moeGram\\ThirdParty\\python`` can be used both as the venv prepare.py
 wants and as the ``PyConfig.home`` our embedded interpreter is given.
 
 It is idempotent and safe to re-run; ``prepare.py`` only rebuilds the venv when

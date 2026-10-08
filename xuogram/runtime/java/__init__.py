@@ -12,7 +12,7 @@ Two kinds of members live in this package:
   :class:`UnsupportedOperation` with an actionable message instead of failing
   later with a confusing ``AttributeError`` deep inside Telegram Desktop.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the full compatibility
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the full compatibility
 policy of the xuogram Python runtime.
 """
 

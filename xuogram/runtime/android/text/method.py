@@ -11,7 +11,7 @@ singleton, because ``getInstance()`` returning ``None`` is the kind of stub that
 fails silently three lines later; the refusal, if anything ever does try to move
 the selection, happens where the capability is actually used.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

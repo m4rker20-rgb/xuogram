@@ -7,7 +7,7 @@ client has no fragment stack, so constructing it records the delegate and
 ``present``/``onCreate`` raise with the reason instead of silently showing
 nothing.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

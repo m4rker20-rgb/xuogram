@@ -5,7 +5,7 @@ list.  These classes are records - they accept the constructor arguments a
 plugin passes (context, the message/user object) and expose the data again -
 so plugin code that inspects a cell keeps working.  Nothing is drawn.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
-#!/bin/sh
+﻿#!/bin/sh
 # Standalone check of the mslink argument translation, mimicking exactly
 # what ffmpeg's configure logged as failing.
-MSYS2=/e/xuogram/ThirdParty/msys64
+MSYS2=/e/moeGram/ThirdParty/msys64
 MSVCROOT="/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC"
 for d in "$MSVCROOT"/*/bin/Hostx64/x64; do MSVC="$d"; done
 for d in "$MSVCROOT"/*/include; do MSVCINC="$d"; done
@@ -17,10 +17,10 @@ INCLUDE="$(cygpath -w "$MSVCINC");$(cygpath -w "$SDKVER/ucrt");$(cygpath -w "$SD
 LIB="$(cygpath -w "$MSVCLIB");$(cygpath -w "$SDKLIB/ucrt/x64");$(cygpath -w "$SDKLIB/um/x64")"
 export INCLUDE LIB
 
-WORK=/e/xuogram/_mslinktest
+WORK=/e/moeGram/_mslinktest
 rm -rf "$WORK"; mkdir -p "$WORK"
 cd "$WORK" || exit 1
-cp /e/xuogram/Libraries/win64/ffmpeg/compat/windows/mslink ./mslink
+cp /e/moeGram/Libraries/win64/ffmpeg/compat/windows/mslink ./mslink
 chmod +x mslink
 
 # A copy that only prints the argument list, so the translation itself can
@@ -30,8 +30,8 @@ sed -e 's#^if \[ -x "\$LINK_EXE_PATH" \]; then#if false; then#' \
     -e 's#^    link.exe "\$@"#    printf "[%s]\\n" "$@"#' \
     mslink > mslink_echo
 
-LOCAL=E:/xuogram/Libraries/win64/local
-LOCALP=/e/xuogram/Libraries/win64/local
+LOCAL=E:/moeGram/Libraries/win64/local
+LOCALP=/e/moeGram/Libraries/win64/local
 
 echo "=== 1) translated argument list"
 sh ./mslink_echo \

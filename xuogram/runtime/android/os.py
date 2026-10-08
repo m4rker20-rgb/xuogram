@@ -5,7 +5,7 @@ background thread and ``postDelayed`` uses :class:`threading.Timer` (Qt is
 never touched).  ``Build``/``Environment`` expose plausible constants, and
 ``Bundle``/``SystemClock`` are small real implementations.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

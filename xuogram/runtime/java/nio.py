@@ -5,7 +5,7 @@ Plugins import ``java.nio.ByteBuffer`` for binary parsing of Telegram payloads.
 endian buffer with the ordering methods that are trivially mappable
 (``get*``/``put*``), so simple decoders keep working on the desktop.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ Most classes here only exist so that ``from java.lang import Runnable`` (or
 call - ``Runnable``, ``System``, ``Thread``, the boxed number types and
 ``Class`` - work for real on the desktop.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

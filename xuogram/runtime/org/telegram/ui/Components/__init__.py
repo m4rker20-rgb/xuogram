@@ -8,7 +8,7 @@ or unsupported stubs - the desktop client owns its own window tree.
 This is a package (not a module) so that ``org.telegram.ui.Components.voip``
 can exist alongside it, exactly as in the Android SDK.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

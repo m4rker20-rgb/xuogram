@@ -28,8 +28,8 @@ Same env, same dependency hashes, same algorithm -- so a future run agrees.
 
 Usage (from Telegram/build/prepare):
 
-    python E:\\xuogram\\xuogram\\tools\\seed_prepare_cache_key.py qt_6.11.2
-    python E:\\xuogram\\xuogram\\tools\\seed_prepare_cache_key.py --check
+    python E:\\moeGram\\xuogram\\tools\\seed_prepare_cache_key.py qt_6.11.2
+    python E:\\moeGram\\xuogram\\tools\\seed_prepare_cache_key.py --check
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ The Android SDK keeps its generated TL classes in submodules
 as permissive placeholder modules; the shared namespace object itself lives in
 ``org.telegram.tgnet`` as ``TLRPC``.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

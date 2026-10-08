@@ -29,11 +29,13 @@
  * Чего этот файл не делает
  * ------------------------
  *
- * Не трогает виджеты до того, как конструктор MainMenu отработал: подписка
- * стоит на QEvent::ChildAdded, то есть инъекция происходит сразу после
- * создания меню, когда setupMenu() уже собрал строки. Благодаря этому
- * MainMenu::updateInnerControlsGeometry() сразу учитывает высоту новой
- * строки и подвал не наезжает на меню.
+ * Не трогает виджеты, пока конструктор MainMenu не отработал. _menu создаётся
+ * ДО вызова setupMenu(), поэтому «нашли VerticalLayout — вставили кнопку» здесь
+ * не годится: в этот момент он ещё пустой, и reorderRows() поставил бы пункт
+ * не туда. Поэтому инъекция отложена на QTimer::singleShot(0): к следующему
+ * витку цикла событий конструктор давно завершён, строки на месте, а
+ * updateInnerControlsGeometry() сразу учитывает высоту новой строки и подвал
+ * не наезжает на меню.
  */
 
 #include "burger_menu.h"
@@ -53,10 +55,15 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
+#include <QtCore/QMetaObject>
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
+#include <QtCore/QSet>
 #include <QtCore/QString>
-#include <QtGui/QWidget>
+#include <QtCore/QThread>
+#include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QWidget>
 
 #include <rpl/rpl.h>
 
@@ -77,8 +84,8 @@ rpl::variable<QString> &BurgerText() {
 
 // Контейнер строк бургер-меню.
 //
-// Внутри Window::MainMenu ровно один Ui::VerticalLayout, у которого прямой
-// родитель — тоже Ui::VerticalLayout:
+// Внутри Window::MainMenu есть ровно один Ui::VerticalLayout, у которого
+// прямой родитель — тоже Ui::VerticalLayout:
 //   _menu      -> родитель _inner (VerticalLayout)   <-- наш
 //   _inner     -> родитель _scroll (Ui::ScrollArea), а не VerticalLayout
 //   аккаунты   -> родитель Ui::SlideWrap<VerticalLayout>, а не VerticalLayout
@@ -86,10 +93,15 @@ rpl::variable<QString> &BurgerText() {
 //
 // Дополнительно проверяем, что до предков дошёл Ui::ScrollArea: это
 // отсекает любые другие вертикальные макеты, если tdesktop их добавит.
+//
+// Кандидатов берём МАКСИМУМ по числу строк, а не первый попавшийся: пока
+// setupMenu() не отработал, пустой _menu выглядит валидным кандидатом так же,
+// как и заполненный, и «первый» был бы неверным ответом.
 Ui::VerticalLayout *findMenuRows(QWidget *root) {
 	if (!root) {
 		return nullptr;
 	}
+	Ui::VerticalLayout *best = nullptr;
 	const auto widgets = root->findChildren<QWidget *>();
 	for (auto widget : widgets) {
 		const auto layout = dynamic_cast<Ui::VerticalLayout *>(widget);
@@ -103,11 +115,14 @@ Ui::VerticalLayout *findMenuRows(QWidget *root) {
 			 parent != nullptr;
 			 parent = parent->parentWidget()) {
 			if (dynamic_cast<Ui::ScrollArea *>(parent)) {
-				return layout;
+				if (!best || layout->count() > best->count()) {
+					best = layout;
+				}
+				break;
 			}
 		}
 	}
-	return nullptr;
+	return best;
 }
 
 class Injector final : public QObject {
@@ -120,9 +135,11 @@ public:
 	}
 
 	// Меню могло быть создано до установки фильтра — проверяем то, что есть.
+	// Window::MainMenu не top-level (родитель — body() главного окна), поэтому
+	// нужен обход всех виджетов, а не только верхнего уровня.
 	void sweepExisting() {
-		const auto tops = QApplication::topLevelWidgets();
-		for (auto widget : tops) {
+		const auto widgets = QApplication::allWidgets();
+		for (auto widget : widgets) {
 			injectIfMenu(widget);
 		}
 	}
@@ -145,28 +162,79 @@ private:
 	void injectIfMenu(QObject *object) {
 		const auto menu = dynamic_cast<Window::MainMenu *>(object);
 		if (menu) {
-			inject(menu);
+			schedule(menu);
 		}
 	}
 
-	void inject(Window::MainMenu *menu) {
+	// Откладываем вставку и повторяем, если строки ещё не собраны.
+	//
+	// Window::MainMenu добавляет _menu в _inner до вызова setupMenu(), поэтому
+	// на QEvent::ChildAdded мы видим пустой контейнер. Даже и через 0 мс
+	// строк может не оказаться: меню на экране авторизации собирается иначе,
+	// а SetupMenuBots() добавляет пункты асинхронно, уже после показа.
+	// Поэтому не одна попытка, а короткая цепочка с нарастающей паузой:
+	// 0 / 60 / 200 / 600 / 1500 мс. Суммарно меньше двух с половиной секунд,
+	// а последняя попытка всё равно ничего не ломает — просто пишет в лог.
+	static constexpr auto kInjected = "_xuogramBurger";
+	void schedule(Window::MainMenu *menu, int attempt = 0) {
+		if (!menu || menu->property(kInjected).toBool()) {
+			return;
+		}
+		if (m_pending.contains(menu)) {
+			return;
+		}
+		m_pending.insert(menu);
+		const auto raw = menu;
+		const QPointer<Window::MainMenu> guard(menu);
+		QTimer::singleShot(retryDelay(attempt), this, [this, raw, guard, attempt] {
+			m_pending.remove(raw);
+			if (guard) {
+				inject(guard.data(), attempt);
+			}
+		});
+	}
+
+	// Пауза перед попыткой N: 0 / 60 / 200 / 600 / 1500 мс. За пределами
+	// таблицы повторяем последнюю — бесконечно ждать нечего.
+	static int retryDelay(int attempt) {
+		static const int kDelays[] = { 0, 60, 200, 600, 1500 };
+		const int last = static_cast<int>(sizeof(kDelays) / sizeof(kDelays[0])) - 1;
+		if (attempt < 0 || attempt > last) {
+			attempt = last;
+		}
+		return kDelays[attempt];
+	}
+
+	static constexpr int kMinRows = 4;
+	static constexpr int kAttempts = 5;
+
+	void inject(Window::MainMenu *menu, int attempt) {
 		static constexpr auto kInjected = "_xuogramBurger";
 		if (!menu || menu->property(kInjected).toBool()) {
 			return;
 		}
 		const auto rows = findMenuRows(menu);
-		if (!rows || rows->count() < 4) {
-			// Структура меню изменилась. Молча выходим: лучше нет пункта,
-			// чем падение на чужом виджете.
-			log(QStringLiteral(
-				"[xuogram/menu] структура бургер-меню не распознана"));
+		const auto found = (rows ? rows->count() : 0);
+		if (!rows || found < kMinRows) {
+			// Структура ещё не готова. Ещё рано жаловаться в лог: возможно,
+			// setupMenu() просто не успел. Молча пробуем ещё раз и только на
+			// последней попытке пишем, что именно нашли — иначе «не
+			// распознана» ничего не объясняет.
+			if (attempt + 1 < kAttempts) {
+				schedule(menu, attempt + 1);
+				return;
+			}
+			log(QStringLiteral("[xuogram/menu] бургер-меню: %1")
+				.arg(rows
+					? QStringLiteral("строк %1 — мало").arg(found)
+					: QStringLiteral("контейнер не найден")));
 			return;
 		}
 		menu->setProperty(kInjected, true);
 
 		const auto button = Settings::AddButtonWithIcon(
 			not_null<Ui::VerticalLayout *>(rows),
-			BurgerText().events(),
+			BurgerText().value(),
 			st::mainMenuButton,
 			{ &st::menuIconSettings });
 		button->setClickedCallback([] {
@@ -180,9 +248,13 @@ private:
 		if (count > 1) {
 			rows->reorderRows(count - 1, count - 2);
 		}
-		log(QStringLiteral(
-			"[xuogram/menu] пункт добавлен в бургер-меню"));
+		log(QStringLiteral("[xuogram/menu] пункт добавлен в бургер-меню, строк: %1")
+			.arg(rows->count()));
 	}
+
+	// Меню, для которых вставка уже запланирована. Сырые указатели: снимаются
+	// в обработчике таймера, а если виджет к тому моменту удалён — тоже.
+	QSet<Window::MainMenu *> m_pending;
 };
 
 } // namespace
@@ -201,13 +273,26 @@ void installBurgerMenu() {
 }
 
 void updateBurgerMenuLabel(int plugins, int enabled) {
-	if (plugins <= 0) {
-		BurgerText().fire(QStringLiteral("xuogram"));
+	const auto text = (plugins > 0)
+		? QStringLiteral("xuogram · %1 (%2)").arg(plugins).arg(enabled)
+		: QStringLiteral("xuogram");
+
+	// Подпись читает GUI-поток (кнопка в бургер-меню), а пишет поток загрузки
+	// плагинов. Перекладываем запись в GUI-поток, иначе это гонка за QString
+	// и за сам _changes.
+	//
+	// У rpl::variable нет fire(): подписка живёт на _changes, который лежит в
+	// статической переменной и переживает и меню, и кнопку. Оператор присваивания
+	// сам стреляет в подписчиков, но только если значение действительно изменилось
+	// (у QString есть сравнение), поэтому повторная загрузка не будет дёргать
+	// подпись 16 раз подряд.
+	auto *app = QApplication::instance();
+	if (!app || QThread::currentThread() == app->thread()) {
+		BurgerText() = text;
 		return;
 	}
-	BurgerText().fire(QStringLiteral("xuogram · %1 (%2)")
-		.arg(plugins)
-		.arg(enabled));
+	QMetaObject::invokeMethod(app, [text] { BurgerText() = text; },
+							  Qt::QueuedConnection);
 }
 
 } // namespace Xuogram

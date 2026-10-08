@@ -22,8 +22,14 @@ if (NOT DEFINED SRC OR NOT DEFINED DST)
         "copy_python.cmake: нужны -DSRC=<каталог CPython> и -DDST=<куда>")
 endif()
 
+# python.exe в списке маркеров не для красоты: без него у встроенного
+# интерпретатора sys.executable указывает на Telegram.exe, и любой вызов
+# subprocess из плагина (`pip install`, `python -m ...`) запускает клиент
+# заново как интерпретатор. Именно так kangel_plugins_manager ставил себя
+# через `Telegram.exe -m pip ...` и второй экземпляр писал в тот же лог.
 set(_markers
     "python313.dll"
+    "python.exe"
     "Lib/os.py"
     "Lib/encodings/__init__.py"
     "include/Python.h"

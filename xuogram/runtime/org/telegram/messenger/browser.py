@@ -5,7 +5,7 @@ a browser window itself without the host's help, so :meth:`Browser.openUrl`
 routes through :attr:`Browser.url_handler` when the host installed one and
 otherwise raises :class:`~java.UnsupportedOperation` with an explicit message.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations

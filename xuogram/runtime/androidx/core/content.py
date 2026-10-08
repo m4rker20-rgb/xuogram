@@ -4,7 +4,7 @@
 it.  xuogram shares files through the filesystem, so the URI cannot be built -
 the method that matters raises with the reason.
 
-See ``E:\\xuogram\\xuogram\\runtime\\README.md`` for the compatibility policy.
+See ``E:\\moeGram\\xuogram\\runtime\\README.md`` for the compatibility policy.
 """
 
 from __future__ import annotations
