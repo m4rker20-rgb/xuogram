@@ -35,13 +35,17 @@
 
 #include "apiwrap.h"
 #include "api/api_common.h"
+#include "data/data_changes.h"
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "history/history.h"
+#include "history/history_item.h"
 #include "window/window_controller.h"
 #include "window/window_separate_id.h"
+
+#include "rpl/lifetime.h"
 
 #include "base/invoke_queued.h"
 #include "ui/toast/toast.h"
@@ -60,6 +64,9 @@
 #include <QtCore/QSemaphore>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QVariant>
+#include <QtCore/QVariantList>
+#include <QtCore/QVariantMap>
 #include <QtGui/QIcon>
 #include <QtGui/QPixmap>
 #include <QtWidgets/QApplication>
@@ -257,6 +264,165 @@ void showPluginMenuWindow() {
 // Установка callbacks
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// Мост уведомлений: tdesktop -> org.telegram.messenger.NotificationCenter
+// --------------------------------------------------------------------------
+//
+// Плагины написаны под Android и ждут NotificationCenter. В tdesktop 7.2.10
+// такого класса нет — он удалён апстримом (ветка dev, 7.2.10 beta; raw-URL
+// апстрима отдаёт 404). Замена — Data::Changes: rpl-потоки на изменения.
+// Поэтому подписываемся штатно, без патча tdesktop и без HookRegistry —
+// Changes это обычные публичные невиртуальные методы, объявленные в
+// data_changes.h и определённые в data_changes.cpp, то есть линковщик уже
+// видит их символы.
+//
+// Важно: берём ТОЛЬКО батченые *Updates(). Они всегда срабатывают в
+// GUI-потоке (data_changes.cpp:371-378, crl::on_main), а realtime*Updates()
+// стреляет в потоке публикатора — это может быть сетевой поток MTP, и
+// заходить в Python оттуда нельзя.
+//
+// Имена событий — ровно те константы, что плагины читают (см. контракт,
+// собранный по всем 16 .plugin): didReceiveNewMessages, dialogsNeedReload,
+// didSetNewWallpapper (опечатка Telegram с двойной p), userInfoDidLoad,
+// starUserGiftsLoaded.
+
+namespace {
+
+// Lifetime подписок. Локальная переменная внутри installNotificationBridge
+// умерла бы сразу же, а rpl хранит state по копии: без живого lifetime все
+// .start(lifetime, …) молча отписались бы и мост ничего бы не публиковал.
+rpl::lifetime g_changesLifetime;
+QPointer<QTimer> g_changesPoller;
+
+// Telegram-видимый bare-id собеседника. Внутренний PeerId упакован:
+// в старших 8 битах лежит тип (user/chat/channel), плагинам же нужен ровно
+// тот long, который приходит от Telegram, поэтому маска.
+quint64 barePeerId(PeerId id) {
+	return id.value & PeerId::kChatTypeMask;
+}
+
+// didReceiveNewMessages. Android отдаёт плагину dialog id и список новых
+// сообщений; AutoOtVet.plugin:569-605 читает args[0] как int и args[1] как
+// java.util.List (size()/get(i)), а у сообщения берёт messageOwner.out.
+void publishNewMessage(const Data::MessageUpdate &update) {
+	const auto item = update.item;
+	if (!item) {
+		return;
+	}
+	const auto full = item->fullId();
+	const auto peerId = barePeerId(full.peer);
+	QVariantMap message;
+	message.insert(QStringLiteral("id"),
+				   QVariant::fromValue<qint64>(full.msg.bare));
+	message.insert(QStringLiteral("out"), item->out());
+	message.insert(QStringLiteral("peer_id"),
+				   QVariant::fromValue<qint64>(peerId));
+	QVariantList messages;
+	messages.append(message);
+	// Ключ «messages» идёт первым в QVariantMap, поэтому в Python он склеится
+	// в args[1] — ровно та позиция, которую ждёт плагин.
+	QVariantMap payload;
+	payload.insert(QStringLiteral("messages"), messages);
+	Python::postNotification(QStringLiteral("didReceiveNewMessages"),
+							 static_cast<qint64>(peerId), payload);
+}
+
+void publishDialogsChange() {
+	// Литерала «reload» в tdesktop нет: обновление списка диалогов — это
+	// EntryUpdate с любым из флагов (Repaint/Height/HasPinnedMessages/…).
+	Python::postNotification(QStringLiteral("dialogsNeedReload"), 0, {});
+}
+
+void publishPeerUpdate(const Data::PeerUpdate &update) {
+	const auto peer = update.peer;
+	if (!peer) {
+		return;
+	}
+	const auto flags = update.flags;
+	const auto peerId = barePeerId(peer->id);
+	QVariantMap payload;
+	payload.insert(QStringLiteral("peer_id"), QVariant::fromValue<qint64>(peerId));
+	if (const auto user = peer->asUser()) {
+		payload.insert(QStringLiteral("user_id"),
+					   QVariant::fromValue<qint64>(barePeerId(user->id)));
+	}
+	// Флаги по одной сущности сливаются в одно батченое событие, поэтому
+	// проверяем каждый отдельно — событий может прийти несколько за раз.
+	if (flags & Data::PeerUpdate::Flag::ChatWallPaper) {
+		Python::postNotification(QStringLiteral("didSetNewWallpapper"),
+								 static_cast<qint64>(peerId), payload);
+	}
+	if (flags & Data::PeerUpdate::Flag::FullInfo) {
+		Python::postNotification(QStringLiteral("userInfoDidLoad"),
+								 static_cast<qint64>(peerId), payload);
+	}
+	if (flags & Data::PeerUpdate::Flag::PeerGifts) {
+		Python::postNotification(QStringLiteral("starUserGiftsLoaded"),
+								 static_cast<qint64>(peerId), payload);
+	}
+}
+
+void subscribeToChanges(Main::Session *session) {
+	auto &changes = session->changes();
+	// Идиома та же, что в tdesktop (history_widget.cpp:666 и далее):
+	// producer | rpl::on_next(callback, lifetime). Трюк с lifetime обязателен —
+	// rpl::producer::start() у rvalue требует три обработчика и возвращает
+	// lifetime во временное значение, которое умерло бы тут же.
+	changes.messageUpdates(Data::MessageUpdate::Flag::NewAdded)
+		| rpl::on_next(publishNewMessage, g_changesLifetime);
+	changes.entryUpdates(
+		Data::EntryUpdate::Flag::Repaint
+		| Data::EntryUpdate::Flag::HasPinnedMessages
+		| Data::EntryUpdate::Flag::ForwardDraft
+		| Data::EntryUpdate::Flag::LocalDraftSet
+		| Data::EntryUpdate::Flag::Height
+		| Data::EntryUpdate::Flag::Destroyed)
+		| rpl::on_next([](const Data::EntryUpdate &) { publishDialogsChange(); },
+					   g_changesLifetime);
+	changes.peerUpdates(Data::PeerUpdate::Flag::ChatWallPaper)
+		| rpl::on_next(publishPeerUpdate, g_changesLifetime);
+	changes.peerUpdates(Data::PeerUpdate::Flag::FullInfo)
+		| rpl::on_next(publishPeerUpdate, g_changesLifetime);
+	changes.peerUpdates(Data::PeerUpdate::Flag::PeerGifts)
+		| rpl::on_next(publishPeerUpdate, g_changesLifetime);
+}
+
+} // namespace
+
+bool accountReady() {
+	// Готовность аккаунта, а не просто «приложение запустилось». Плагины
+	// подписываются на org.telegram.messenger.NotificationCenter и сразу
+	// читают get_account_instance(): если аккаунта ещё нет, они получают
+	// пустые данные, а часть молча уходит в исключение — и все 16 молчат
+	// разом. Вход в аккаунт занимает секунды, поэтому ждать недолго.
+	Main::Session *session = primarySession();
+	return session && (session->userId().bare != 0);
+}
+
+void installNotificationBridge(Python::HostCallbacks &callbacks) {
+	// Main::Session появляется не сразу: Startup идёт до входа в аккаунт.
+	// Поэтому не подписываемся один раз, а опрашиваем, пока сессия не
+	// появится — иначе мост молчал бы весь сеанс.
+	auto poller = new QTimer();
+	poller->setInterval(1000);
+	// Лог копируем по значению: &callbacks здесь недопустим, ссылка
+	// параметра умерла бы вместе с installTDesktopCallbacks, а таймер живёт
+	// весь сеанс.
+	auto log = callbacks.log;
+	QObject::connect(poller, &QTimer::timeout, poller, [=, log = std::move(log)] {
+		if (Main::Session *session = primarySession()) {
+			subscribeToChanges(session);
+			poller->stop();
+			if (log) {
+				log(QStringLiteral(
+					"[xuogram/menu] шина уведомлений подключена"));
+			}
+		}
+	});
+	poller->start();
+	g_changesPoller = poller;
+}
+
 void installTDesktopCallbacks(Python::HostCallbacks &callbacks) {
 	// --- версия и пути ---------------------------------------------------
 	// AppVersionStr из core/version.h -- это макрос со строковым литералом,
@@ -272,7 +438,37 @@ void installTDesktopCallbacks(Python::HostCallbacks &callbacks) {
 
 	// --- профиль ---------------------------------------------------------
 	callbacks.loggedIn = [] {
-		return primarySession() != nullptr;
+		Main::Session *session = primarySession();
+		return session && (session->userId().bare != 0);
+	};
+	callbacks.currentUser = [] {
+		QHash<QString, QVariant> result;
+		Main::Session *session = primarySession();
+		// userId().bare == 0 — сессия создана, но вход ещё не подтверждён.
+		// Отдавать UserData тогда нельзя: у него пустое имя, и плагины решат,
+		// что аккаунта нет.
+		if (!session || (session->userId().bare == 0)) {
+			return result;
+		}
+		const UserData *user = session->user();
+		if (!user) {
+			return result;
+		}
+		result.insert(QStringLiteral("id"),
+					  QVariant::fromValue<qint64>(barePeerId(user->id)));
+		// В этой версии UserData не хранит firstName/lastName по отдельности,
+		// есть только PeerData::name(); Android-плагины ждут оба поля, поэтому
+		// режем по первому пробелу - как это делает сам Telegram.
+		const QString full = user->name();
+		result.insert(QStringLiteral("first_name"), full.section(' ', 0, 0));
+		result.insert(QStringLiteral("last_name"), full.section(' ', 1));
+		result.insert(QStringLiteral("username"), user->username());
+		result.insert(QStringLiteral("phone"), user->phone());
+		result.insert(QStringLiteral("premium"), user->isPremium());
+		result.insert(QStringLiteral("verified"), user->isVerified());
+		result.insert(QStringLiteral("bot"), user->isBot());
+		result.insert(QStringLiteral("photo"), user->hasPersonalPhoto());
+		return result;
 	};
 	callbacks.userName = [](quint64 userId, bool isCurrent) {
 		Main::Session *session = primarySession();
@@ -501,6 +697,11 @@ void installTDesktopCallbacks(Python::HostCallbacks &callbacks) {
 	callbacks.showSettingsPage = [](const Python::SettingsPage &page) {
 		withUiThread([&] { showPluginSettingsPage(page); });
 	};
+
+	// Шина уведомлений. Ставится последним: к этому моменту callbacks уже
+	// полностью заполнен, а плагины ещё не загружены — события начнут
+	// приходить позже, когда сессия появится и появятся наблюдатели.
+	installNotificationBridge(callbacks);
 }
 
 void setBridgeMenuAction(std::function<void(quint32)> action) {

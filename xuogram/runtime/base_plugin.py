@@ -188,16 +188,41 @@ class MenuItemType:
 class MenuItemData:
     """``self.add_menu_item(MenuItemData(menu_type=..., text=..., ...))``."""
 
-    __slots__ = ("menu_type", "text", "on_click", "icon", "priority")
+    __slots__ = ("menu_type", "text", "subtext", "on_click", "icon", "priority",
+                 "extra")
+
+    #: Keys accepted by the Android SDK.  ``subtext`` is the grey second line
+    #: under the title; hook_inspector passes it, so a missing parameter is a
+    #: TypeError that kills the whole plugin at load time.
+    _KNOWN = ("menu_type", "text", "subtext", "on_click", "icon", "priority")
 
     def __init__(self, menu_type: int = MenuItemType.MESSAGE_CONTEXT_MENU,
                  text: str = "", on_click=None, icon: str = None,
-                 priority: int = 0) -> None:
+                 priority: int = 0, subtext: str = "", **extra) -> None:
         self.menu_type = menu_type
         self.text = text
+        self.subtext = subtext
         self.on_click = on_click
         self.icon = icon
         self.priority = priority
+        self.extra = extra
+        if extra:
+            # Keep the plugin loadable, but make the gap visible: an unknown
+            # key usually means our shim is behind the SDK, and silently
+            # dropping it would turn into "the feature just does not work".
+            _warn_unknown_menu_key(type(self), extra)
+
+
+_MENU_KEY_WARNED = set()
+
+
+def _warn_unknown_menu_key(cls, extra) -> None:
+    names = ",".join(sorted(extra))
+    if names in _MENU_KEY_WARNED:
+        return
+    _MENU_KEY_WARNED.add(names)
+    _write("W", "menu", "MenuItemData: неизвестные поля %s — шим отстаёт от SDK"
+           % names)
 
 
 # Handle -> MenuItemData for every registered entry, across all plugins.

@@ -112,6 +112,30 @@ class _JavaClassMeta(type):
 
         return Class(self).getDeclaredMethod(name, *types)
 
+    def getMethods(self):  # noqa: N802
+        """Public callables on this class and its bases; see ``Class``."""
+        from java.lang import Class
+
+        return Class(self).getMethods()
+
+    def getDeclaredMethods(self):  # noqa: N802
+        """Public callables declared on this class only; see ``Class``.
+
+        Plugins scan hook targets with exactly this call, often on the class
+        literal rather than on an instance - ``PluginSettingsActivity
+        .getDeclaredMethods()`` - so it has to answer on the metaclass too,
+        not only on a ``Class`` handle.
+        """
+        from java.lang import Class
+
+        return Class(self).getDeclaredMethods()
+
+    def getDeclaredFields(self):  # noqa: N802
+        """Non-callable attributes declared on this class; see ``Class``."""
+        from java.lang import Class
+
+        return Class(self).getDeclaredFields()
+
 
 class _JavaObject(metaclass=_JavaClassMeta):
     """Mixin for any shim object a plugin holds as a *Java reference*.
@@ -218,19 +242,28 @@ def get_class(name):
         if name in _aliases:
             return _aliases[name]
 
-    # 1) the native host may bridge a real (or emulated) class.
-    native = _native_find_class(name)
-    if native is not None:
-        return native
-
-    # 2) fall back to our own stub modules: "android.os.Build" -> android.os.Build
+    # 1) our own stub modules win: "android.os.Build" -> android.os.Build.
+    # They must come before the native registry, because a plugin that does
+    # ``from org.telegram.messenger import NotificationCenter`` and another
+    # that does ``jclass("org.telegram.messenger.NotificationCenter")`` have
+    # to end up with the very same object - otherwise each gets its own bus
+    # and observers registered one way are invisible to the other.
     module_path, _, attr = name.rpartition(".")
     if module_path:
         try:
             module = importlib.import_module(module_path)
         except Exception:
-            return None
-        return getattr(module, attr, None)
+            pass
+        else:
+            found = getattr(module, attr, None)
+            if found is not None:
+                return found
+
+    # 2) otherwise ask the native host; it bridges the classes that only exist
+    # in C++ (ChatActivity and friends, used by hook_utils.find_class).
+    native = _native_find_class(name)
+    if native is not None:
+        return native
     return None
 
 
@@ -333,12 +366,29 @@ def dynamic_proxy(interface=None, _implementor=None):
         "__jinterface__": interface,
         "__doc__": "Android dynamic proxy for %r (desktop shim)." % (interface,),
     }
+    # When the interface is a real Python class, actually inherit it.  A Java
+    # dynamic proxy *implements* its interface, so a plugin that keeps the
+    # delegate in a typed collection - or checks isinstance before casting -
+    # must see it.  NotificationCenterDelegate and the View listeners are
+    # ordinary classes in this runtime, so this costs nothing and makes the
+    # proxy pass those checks.
+    base = interface if isinstance(interface, type) and _is_shim_base(interface) else _JavaProxyBase
     if _implementor is not None:
         for key, value in vars(_implementor).items():
             if key.startswith("__"):
                 continue
             namespace.setdefault(key, value)
-    return type("JavaProxy", (_JavaProxyBase,), namespace)
+    return type("JavaProxy", (base,), namespace)
+
+
+def _is_shim_base(candidate):
+    """True when ``candidate`` is a plain shim class, safe to inherit from."""
+    if not isinstance(candidate, type) or candidate is object:
+        return False
+    # Inheriting a built-in (jclass may hand back int/str/None) would fail.
+    if issubclass(candidate, (int, float, str, bytes, tuple, list, dict)):
+        return False
+    return True
 
 
 def jarray(array_class=None, *values):

@@ -88,6 +88,13 @@ bool g_ready = false;
 // GC может собрать модуль между вызовами, и следующий load_all() упал бы
 // с AttributeError на None.
 PyObject *g_manager = nullptr;
+// Класс NotificationCenter — тот самый, у которого зовётся post(). Сильная
+// ссылка: иначе сборщик мусора мог бы убрать класс между событиями, и
+// postNotification молча перестал бы публиковать.
+PyObject *g_postCallable = nullptr;
+// Счётчик доставленных событий. Нужен не для красоты: без него нечем
+// отличить «мост не подписан на поток rpl» от «подписан, но поток молчит».
+quint64 g_postedNotifications = 0;
 
 // Писать в лог хоста, если колбэк ещё установлен. Отдельная мелочь, но без
 // неё нечем поймать зависание: qInfo() у tdesktop по умолчанию гасится,
@@ -542,6 +549,32 @@ PyObject *nativeIsLoggedIn(PyObject *, PyObject *) {
 	return PyBool_FromLong(g_host.loggedIn && g_host.loggedIn() ? 1 : 0);
 }
 
+// Опережающее объявление: определение pyToPyObject лежит ниже по файлу, а
+// nativeCurrentUser уже пользуется им.
+PyObject *pyToPyObject(const QVariant &value);
+
+PyObject *nativeCurrentUser(PyObject *, PyObject *) {
+	// METH_NOARGS: аккаунт на десктопе ровно один, поэтому и номера нет.
+	PyObject *dict = PyDict_New();
+	if (!dict) {
+		return nullptr;
+	}
+	if (!g_host.currentUser) {
+		return dict;
+	}
+	const auto data = g_host.currentUser();
+	for (auto it = data.constBegin(); it != data.constEnd(); ++it) {
+		PyObject *value = pyToPyObject(it.value());
+		if (!value) {
+			PyErr_Clear();
+			continue;
+		}
+		PyDict_SetItemString(dict, it.key().toUtf8().constData(), value);
+		Py_DECREF(value);
+	}
+	return dict;
+}
+
 PyObject *nativeSendText(PyObject *, PyObject *args) {
 	unsigned long long peer = 0;
 	const char *text = nullptr;
@@ -620,20 +653,37 @@ PyObject *nativeAddMenuItem(PyObject *, PyObject *args, PyObject *kwargs) {
 	// именно kwargs; позиционный разбор оставлен для ручных вызовов.
 	static const char *keywords[] = {
 		"menu_type", "text", "icon", "plugin_id", nullptr };
-	long long pluginId = 0;
-	int kind = 0;
+	long long kind = 0;
 	const char *text = "";
 	const char *icon = "";
+	PyObject *pluginIdObject = nullptr;
+	// Формат "|issO": plugin_id разбираем объектом, а не "K", потому что
+	// BasePlugin.__plugin_id__ у части плагинов — строка (имя плагина), а не
+	// число. С "K" это давало
+	//   TypeError: argument 4 must be int, not str
+	// и пункт меню не создавался (base_plugin.py:871, hook_inspector.plugin:1344).
 	if (!PyArg_ParseTupleAndKeywords(
-			args, kwargs, "|isssK", const_cast<char **>(keywords), &kind,
-			&text, &icon, &pluginId)) {
+			args, kwargs, "|issO", const_cast<char **>(keywords), &kind,
+			&text, &icon, &pluginIdObject)) {
 		return nullptr;
+	}
+	// Раньше стояло "|isssK" (лишний 's'), из-за чего любой add_menu_item()
+	// падал с SystemError: more argument specifiers than keyword list
+	// entries (remaining format:'K').
+	quint64 pluginId = 0;
+	if (pluginIdObject && PyUnicode_Check(pluginIdObject)) {
+		// Строковый __plugin_id__ — это имя плагина, а не handle. Идентификатор
+		// назначает PluginHost, поэтому выводим его из имени детерминированно.
+		pluginId = qHash(QString::fromUtf8(PyUnicode_AsUTF8(pluginIdObject)));
+	} else if (pluginIdObject && PyLong_Check(pluginIdObject)) {
+		pluginId = static_cast<quint64>(PyLong_AsUnsignedLongLong(pluginIdObject));
 	}
 	if (!g_host.addMenuItem) {
 		return PyLong_FromUnsignedLong(0);
 	}
 	return PyLong_FromUnsignedLong(
-		g_host.addMenuItem(static_cast<quint32>(pluginId), kind,
+		g_host.addMenuItem(static_cast<quint32>(pluginId),
+						   static_cast<int>(kind),
 						   QString::fromUtf8(text), QString::fromUtf8(icon)));
 }
 
@@ -746,6 +796,63 @@ PyObject *pyToPyObject(const QVariant &value) {
 	case QMetaType::ULongLong:
 		return PyLong_FromLongLong(
 			static_cast<long long>(value.toLongLong()));
+	case QMetaType::Double:
+	case QMetaType::Float:
+		return PyFloat_FromDouble(value.toDouble());
+	case QMetaType::QStringList: {
+		// Android-овский ArrayList в уведомлении: AutoOtVet.plugin:569-605
+		// зовёт args[1].size() и args[1].get(i), а NotificationCenter._Args
+		// сам оборачивает список в _JavaList — здесь нужен обычный list.
+		PyObject *list = PyList_New(0);
+		if (!list) {
+			return nullptr;
+		}
+		const QStringList items = value.toStringList();
+		for (const QString &item : items) {
+			PyObject *text = PyUnicode_FromString(item.toUtf8().constData());
+			if (!text) {
+				Py_DECREF(list);
+				return nullptr;
+			}
+			PyList_Append(list, text);
+			Py_DECREF(text);
+		}
+		return list;
+	}
+	case QMetaType::QVariantList: {
+		PyObject *list = PyList_New(0);
+		if (!list) {
+			return nullptr;
+		}
+		const QVariantList items = value.toList();
+		for (const QVariant &item : items) {
+			PyObject *converted = pyToPyObject(item);
+			if (!converted) {
+				Py_DECREF(list);
+				return nullptr;
+			}
+			PyList_Append(list, converted);
+			Py_DECREF(converted);
+		}
+		return list;
+	}
+	case QMetaType::QVariantMap: {
+		PyObject *map = PyDict_New();
+		if (!map) {
+			return nullptr;
+		}
+		const QVariantMap entries = value.toMap();
+		for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+			PyObject *converted = pyToPyObject(it.value());
+			if (!converted) {
+				Py_DECREF(map);
+				return nullptr;
+			}
+			PyDict_SetItemString(map, it.key().toUtf8().constData(), converted);
+			Py_DECREF(converted);
+		}
+		return map;
+	}
 	default:
 		break;
 	}
@@ -1189,6 +1296,8 @@ PyMethodDef g_methods[] = {
 	{ "user_field", nativeUserField, METH_VARARGS,
 		"One of username/phone/premium/verified for a user id." },
 	{ "is_logged_in", nativeIsLoggedIn, METH_NOARGS, "True when a session exists." },
+	{ "current_user", nativeCurrentUser, METH_NOARGS,
+		"Signed-in user as a dict; empty when not signed in." },
 	{ "send_text", nativeSendText, METH_VARARGS, "Send plain text to a peer." },
 	{ "show_dialog", nativeShowDialog, METH_VARARGS,
 		"Modal dialog; returns the pressed button index or -1." },
@@ -1472,6 +1581,78 @@ bool ensureManager(QString *error) {
 	return ok;
 }
 
+quint64 postedNotificationCount() noexcept {
+	return g_postedNotifications;
+}
+
+void postNotification(const QString &event, qint64 dialogId,
+					  const QVariantMap &payload) {
+	if (!g_ready) {
+		return;
+	}
+	PyGILState_STATE gil = PyGILState_Ensure();
+	// Импорт кэшируем: postNotification зовут на каждое новое сообщение, а
+	// PyImport_ImportModule каждый раз искал бы модуль по sys.path.
+	PyObject *center = nullptr;
+	if (g_postCallable) {
+		center = PyObject_CallFunction(g_postCallable, nullptr);
+	} else {
+		PyObject *module = PyImport_ImportModule("org.telegram.messenger");
+		if (module) {
+			PyObject *class_ = PyObject_GetAttrString(module, "NotificationCenter");
+			Py_DECREF(module);
+			if (class_) {
+				center = PyObject_CallMethod(class_, "post", nullptr);
+				if (center) {
+					g_postCallable = class_;  // класс, а не bound-метод
+				}
+				Py_DECREF(class_);
+			}
+		}
+	}
+	if (!center) {
+		if (PyErr_Occurred()) {
+			PyErr_Clear();
+		}
+		PyGILState_Release(gil);
+		return;
+	}
+	// Имена значений в QVariantMap идут в kwargs, порядок словаря сохраняется,
+	// а NotificationCenter склеивает его в позиционный Object[] — так
+	// AutoOtVet.plugin:569-605 получает args[0]=dialog id, args[1]=сообщения.
+	PyObject *keywords = PyDict_New();
+	if (!keywords) {
+		Py_DECREF(center);
+		PyGILState_Release(gil);
+		return;
+	}
+	for (auto it = payload.constBegin(); it != payload.constEnd(); ++it) {
+		PyObject *value = pyToPyObject(it.value());
+		if (!value) {
+			PyErr_Clear();
+			continue;
+		}
+		PyDict_SetItemString(keywords, it.key().toUtf8().constData(), value);
+		Py_DECREF(value);
+	}
+	// post(name_or_event, event=0, account=0, **kwargs): event — dialog id,
+	// account всегда 0, потому что на десктопе аккаунт ровно один.
+	const QByteArray name = event.toUtf8();
+	PyObject *result = PyObject_CallFunction(center, "sLLlO", name.constData(),
+											 static_cast<long long>(dialogId),
+											 0LL, keywords);
+	Py_DECREF(keywords);
+	Py_DECREF(center);
+	if (!result) {
+		// Плагин бросил исключение — публикация не должна ронять клиент.
+		PyErr_Print();
+	} else {
+		Py_DECREF(result);
+	}
+	++g_postedNotifications;
+	PyGILState_Release(gil);
+}
+
 QString summary() {
 	QString result;
 	if (!ensureManager()) {
@@ -1741,6 +1922,8 @@ void shutdown() noexcept {
 	}
 	Py_XDECREF(g_manager);
 	g_manager = nullptr;
+	Py_XDECREF(g_postCallable);
+	g_postCallable = nullptr;
 	PyGC_Collect();
 	PyGILState_Release(gil);
 

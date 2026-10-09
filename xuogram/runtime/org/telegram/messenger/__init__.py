@@ -81,12 +81,27 @@ def _event_constant_name(name):
     return _CAMEL_BOUNDARY.sub("_", name).upper()
 
 
+#: Java method names on the class.  Anything else that a plugin reads off
+#: ``NotificationCenter`` is treated as an event id, because getting an int is
+#: always safe (the plugin only passes it back to ``postNotificationName``)
+#: while a stub that raises would abort the plugin at load time.
+_CLASS_METHOD_VERBS = (
+    "get", "set", "is", "has", "add", "remove", "post", "do", "on", "cancel",
+    "run", "send", "load", "save", "update", "find", "create", "delete",
+    "register", "unregister", "instantiate", "did", "will", "can", "should",
+)
+
+
 class _NotificationCenterMeta(_JavaClassMeta):
     """Constant lookup that never fails.
 
     Telegram keeps adding event ids.  A plugin written against a newer build
     must not die with ``AttributeError`` the moment it mentions one we do not
-    have: a fresh constant is better than a failed ``load()``.
+    have: a fresh constant is better than a failed ``load()``.  That includes
+    ids that exist only in the plugin's future - ``starsBalanceDidLoad`` and
+    ``starsBalanceUpdated`` are read purely through ``getattr`` by
+    ``RichNft.plugin:2641-2643``, so a literal grep for ``NotificationCenter.x``
+    never reveals them.
     """
 
     def __getattr__(cls, name):
@@ -99,13 +114,13 @@ class _NotificationCenterMeta(_JavaClassMeta):
             if value is not None:
                 setattr(cls, name, value)
                 return value
-        if name[:1].isupper():
+        if name[:1].isupper() or not name.startswith(_CLASS_METHOD_VERBS):
             # Unknown event constant: give it a stable private id.
             value = cls._auto_id = getattr(cls, "_auto_id", 100000) + 1
             setattr(cls, name, value)
             return value
-        # Unknown lowercase name: cache the stub so a later post() with the same
-        # attribute still addresses the same subscription.
+        # Unknown method-looking name: cache the stub so a later post() with the
+        # same attribute still addresses the same subscription.
         stub = _UnsupportedMessenger(
             "NotificationCenter.%s() has no desktop equivalent" % name)
         setattr(cls, name, stub)
@@ -148,6 +163,11 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
     PINNED_DIALOGS_UPDATED = 18
     APPOINTED_PINNED_MESSAGES_UPDATED = 19
     STAR_USER_GIFTS_LOADED = 20
+    #: Read only through ``getattr(NotificationCenter, name)`` by
+    #: ``RichNft.plugin:2641-2643`` - no literal ``NotificationCenter.x`` exists
+    #: in any of the 16 plugins, so these two are easy to miss in a grep.
+    STARS_BALANCE_DID_LOAD = 36
+    STARS_BALANCE_UPDATED = 37
     DID_SET_NEWWALLPAPER = 21
     #: Telegram's own historical spelling kept for compatibility, plus the typo
     #: used by at least one reference plugin.
@@ -182,17 +202,6 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
     _subs: dict[object, list] = {}
     _lock = threading.RLock()
 
-    # -- instance handles some plugins expect ------------------------------
-    @classmethod
-    def getInstance(cls):  # noqa: N802
-        """Return the bus itself; the desktop client has exactly one."""
-        return cls
-
-    @classmethod
-    def getGlobalInstance(cls):  # noqa: N802
-        """Android spelling of :meth:`getInstance`; also returns the bus."""
-        return cls
-
     # -- subscription -----------------------------------------------------
     @classmethod
     def resolve(cls, event):
@@ -225,10 +234,19 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
         key = cls.resolve(event)
         with cls._lock:
             entries = cls._subs.setdefault(key, [])
-            for existing, _ in entries:
-                if existing is callback:
-                    return
+            if any(_same_callback(entry[0], callback) for entry in entries):
+                return
             entries.append((callback, observer))
+
+    #: Telegram Android delivers every event through ONE delegate method, so a
+    #: subscriber that implements it is subscribed to whatever events it asked
+    #: for.  Plugins built against the Android SDK rely on exactly this:
+    #: ``class L(dynamic_proxy(NotificationCenter.NotificationCenterDelegate))``
+    #: with a single ``didReceivedNotification(self, id, account, args)``.
+    _GENERIC_DELEGATES = (
+        "didReceivedNotification",
+        "didReceivedNotification2",
+    )
 
     @classmethod
     def _callback_for(cls, observer, event):
@@ -246,17 +264,24 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
             if callable(member):
                 return member
         wanted = {name.lower().replace("_", "") for name in names}
-        if not wanted:
-            return None
-        for attr in dir(observer):
-            if attr.startswith("_"):
-                continue
-            if attr.lower().replace("_", "") not in wanted:
-                continue
-            try:
-                member = getattr(observer, attr)
-            except Exception:  # pragma: no cover - a property may raise
-                continue
+        if wanted:
+            for attr in dir(observer):
+                if attr.startswith("_"):
+                    continue
+                if attr.lower().replace("_", "") not in wanted:
+                    continue
+                try:
+                    member = getattr(observer, attr)
+                except Exception:  # pragma: no cover - a property may raise
+                    continue
+                if callable(member):
+                    return member
+        # Android's own convention: no per-event method, just the one generic
+        # delegate.  Falling through to None here used to make addObserver()
+        # a silent no-op, and the plugin's own "observer OK" line never
+        # appeared even though the client had an account and was online.
+        for name in cls._GENERIC_DELEGATES:
+            member = getattr(observer, name, None)
             if callable(member):
                 return member
         return None
@@ -310,19 +335,28 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
 
     # -- posting ----------------------------------------------------------
     @classmethod
-    def post(cls, name_or_event, event=0, **kwargs):
+    def post(cls, name_or_event, event=0, account=0, **kwargs):
         """Deliver ``name_or_event`` to its subscribers; never raises.
 
-        ``name_or_event`` may be an integer constant or its name; ``event`` and
-        any keyword arguments are forwarded to the callbacks, matching the
-        Android ``post(int name, int event, Object... args)`` shape.
+        ``name_or_event`` may be an integer constant or its name; ``event``,
+        ``account`` and any keyword arguments are forwarded to the callbacks,
+        matching the Android ``postNotification(int name, int account,
+        Object... args)`` shape.
         """
         key = cls.resolve(name_or_event)
+        # didReceiveNewMessages is the one event whose payload the host builds
+        # as plain dicts (the C++ bridge can only read a handful of cheap
+        # values off a HistoryItem).  Wrap them here, once, so every plugin -
+        # whatever subscription route it took - sees MessageObject-shaped
+        # objects instead of bare dicts.
+        if "messages" in kwargs:
+            kwargs = dict(kwargs)
+            kwargs["messages"] = _as_message_list(kwargs["messages"])
         with cls._lock:
             entries = list(cls._subs.get(key, ()))
         for callback, _observer in entries:
             try:
-                _invoke_callback(callback, event, kwargs)
+                _invoke_callback(callback, event, kwargs, key=key, account=account)
             except Exception as exc:  # a plugin must never break the poster
                 _report_callback_error(callback, exc)
         return None
@@ -334,9 +368,125 @@ class NotificationCenter(metaclass=_NotificationCenterMeta):
     def cancelPostNotifications(cls):  # noqa: N802
         """No-op: notifications are delivered synchronously in xuogram."""
 
+    # -- per-account views -------------------------------------------------
     @classmethod
-    def cancelPostNotifications(cls):  # noqa: N802
-        """No-op: notifications are delivered synchronously in xuogram."""
+    def getInstance(cls, account=0):  # noqa: N802
+        """Android's per-account singleton; the returned object is the center.
+
+        ``FakeMessage.plugin:116`` calls it and then ``postNotificationName``
+        straight away, so the return value has to answer the full instance API
+        on its own - there is no second object in between.
+        """
+        return _CenterView(int(account or 0))
+
+    @classmethod
+    def getGlobalInstance(cls):  # noqa: N802
+        """App-wide center, used by ``animated_chat_wallpaper.plugin:896``."""
+        return _CenterView(0)
+
+
+class _CenterView:
+    """One account's view of the shared :class:`NotificationCenter` bus.
+
+    Plugins never touch the bus directly when they came in through Android's
+    singletons: they do ``NotificationCenter.getInstance(account)
+    .postNotificationName(id, ...)`` or ``get_account_instance()
+    .getNotificationCenter().addObserver(delegate, id)``.  Both paths end here,
+    which is why this object exposes ``addObserver``/``removeObserver`` as well
+    as ``postNotificationName``.
+    """
+
+    #: Android has no separate class here; plugins introspect the type name.
+    __slots__ = ("account",)
+
+    def __init__(self, account=0):
+        self.account = int(account or 0)
+
+    # --- observers -------------------------------------------------------
+    def addObserver(self, delegate, notificationId):  # noqa: N802
+        NotificationCenter.addObserver(delegate, notificationId)
+
+    def removeObserver(self, delegate, notificationId):  # noqa: N802
+        NotificationCenter.removeObserver(delegate, notificationId)
+
+    def removeObservers(self, delegate):  # noqa: N802
+        NotificationCenter.removeObservers(delegate)
+
+    def hasObservers(self, notificationId):  # noqa: N802
+        return NotificationCenter.hasObservers(notificationId)
+
+    # --- posting ---------------------------------------------------------
+    def postNotificationName(self, notification, *args):  # noqa: N802
+        """``postNotification(int name, Object... args)``.
+
+        Plugins pass plain Python ints and expect them to autobox
+        (``RichNft:5355`` falls back to an explicit ``java.lang.Long`` only if
+        this raises), so ints are accepted as-is and the Java-ish extra
+        arguments keep their order.
+        """
+        payload = {}
+        if args:
+            payload["args"] = list(args)
+        NotificationCenter.post(notification, 0, self.account, **payload)
+
+    def postDelayedNotificationName(self, notification, *args):  # noqa: N802
+        self.postNotificationName(notification, *args)
+
+    def cancelPostNotifications(self):  # noqa: N802
+        NotificationCenter.cancelPostNotifications()
+
+    def __int__(self):
+        # ``RichNft:3948`` wraps what it got from getInstance() in int();
+        # an object cannot be a meaningful id, so hand back the account slot.
+        return self.account
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return "_CenterView(account=%d)" % self.account
+
+
+#: ``NotificationCenter.NotificationCenterDelegate`` is a *nested interface*
+#: on Android, and ``AutoOtVet.plugin:63`` hands it to ``dynamic_proxy`` as a
+#: class object.  A plain class is exactly the right Python stand-in: it has a
+#: no-arg constructor (the subclass ``__init__`` chains to ``super().__init__()``
+#: with no arguments) and it carries the interface name for diagnostics.
+class NotificationCenterDelegate:
+    """The Android delegate interface; subclasses implement one method."""
+
+    def didReceivedNotification(self, id, account, args):  # noqa: A002, N802
+        raise NotImplementedError
+
+    def __repr__(self):
+        return "<NotificationCenterDelegate>"
+
+
+NotificationCenter.NotificationCenterDelegate = NotificationCenterDelegate
+NotificationCenter._by_name.pop("NotificationCenterDelegate", None)
+
+
+def _same_callback(left, right):
+    """True when two stored callbacks are the same subscription slot.
+
+    A bound method is a *fresh* object every time it is looked up, so
+    ``observer.didReceivedNotification is observer.didReceivedNotification``
+    is False in CPython.  Deduplicating on ``is`` therefore let a second
+    ``addObserver`` for the same observer and event through, and the delegate
+    then fired once per registration - a plugin would see every new message N
+    times.  Compare the underlying function and its instance instead.
+    """
+    if left is right:
+        return True
+    left_func = getattr(left, "__func__", left)
+    right_func = getattr(right, "__func__", right)
+    if left_func is not right_func:
+        return False
+    left_self = getattr(left, "__self__", None)
+    right_self = getattr(right, "__self__", None)
+    if left_self is None or right_self is None:
+        return True
+    return left_self is right_self
 
 
 def _observer_matches(observer, class_name):
@@ -358,13 +508,15 @@ def _report_callback_error(callback, exc):
     traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
 
 
-def _invoke_callback(callback, event, kwargs):
+def _invoke_callback(callback, event, kwargs, key=None, account=0):
     """Call a plugin callback with whatever arguments its signature accepts.
 
-    Plugins are written against three different conventions, so the bus adapts:
-    ``cb(event)`` (the Android delegate style), ``cb(**kwargs)`` (plugins that
-    unpack keyword arguments) and ``cb(event, **kwargs)``.  The signature is
-    inspected once per call so the first form never dies with a ``TypeError``.
+    Plugins are written against four different conventions, so the bus adapts:
+    ``didReceivedNotification(id, account, args)`` (the Android delegate, three
+    positional arguments), ``cb(event)``, ``cb(**kwargs)`` and ``cb()``.  The
+    signature is inspected once per call so no form ever dies with a
+    ``TypeError`` - a mis-call here would otherwise look like "the plugin
+    never fires" rather than like a signature mismatch.
     """
     import inspect
 
@@ -372,17 +524,215 @@ def _invoke_callback(callback, event, kwargs):
         signature = inspect.signature(callback)
     except (TypeError, ValueError):  # builtins and C proxies have no signature
         return callback(event, **kwargs)
-    parameters = list(signature.parameters.values())
-    takes_positional = any(
-        parameter.kind
-        in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD, parameter.VAR_POSITIONAL)
-        for parameter in parameters
+    positional = [
+        parameter
+        for parameter in signature.parameters.values()
+        if parameter.kind
+        in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    variadic = any(
+        parameter.kind is parameter.VAR_POSITIONAL
+        for parameter in signature.parameters.values()
     )
-    if takes_positional:
+    if variadic or len(positional) >= 3:
+        # Android's NotificationCenterDelegate.didReceivedNotification.
+        # Android hands the payload as a positional Object[], and
+        # AutoOtVet.plugin:569-605 reads args[0] as the dialog id and args[1]
+        # as the message ArrayList, so the dialog id has to lead.  An event
+        # with no payload at all arrives as a null array, not an empty one,
+        # and the plugin checks for that - hence the None.
+        lead = (event,) if event else ()
+        body = tuple(kwargs.values())
+        bag = _Args(kwargs, event, positional=lead + body) if (lead or body) else None
+        return callback(key, account, bag)
+    if len(positional) == 2:
+        return callback(event, _Args(kwargs, key))
+    if len(positional) == 1:
         return callback(event, **kwargs)
-    if any(parameter.kind is parameter.VAR_KEYWORD for parameter in parameters):
+    if any(
+        parameter.kind is parameter.VAR_KEYWORD
+        for parameter in signature.parameters.values()
+    ):
         return callback(**kwargs)
     return callback()
+
+
+class _JavaList(list):
+    """A ``list`` that also answers ``java.util.List``'s two methods.
+
+    Android hands plugins an ``ArrayList`` in ``args``; ``AutoOtVet.plugin``
+    calls ``.size()`` and ``.get(i)`` on it.  Our host speaks plain Python
+    lists, so every list that goes into a notification payload is wrapped in
+    this subclass: ``isinstance(x, list)`` still holds for plugin code that
+    expects a Python sequence, and the Java spellings work unchanged.
+    """
+
+    def size(self):
+        """``java.util.List.size()``."""
+        return len(self)
+
+    def get(self, index, default=None):
+        """``java.util.List.get(int)``; out of range yields ``default``."""
+        try:
+            return list.__getitem__(self, index)
+        except IndexError:
+            return default
+
+
+def _as_java_list(value):
+    if isinstance(value, _JavaList):
+        return value
+    if isinstance(value, list):
+        return _JavaList(value)
+    if isinstance(value, tuple):
+        return _JavaList(value)
+    return value
+
+
+class _MessageOwner(dict):
+    """``MessageObject.messageOwner``: the peer a message belongs to.
+
+    ``AutoOtVet.plugin`` reads ``message.messageOwner.out`` and
+    ``message.messageOwner.id``; a dict cannot answer that, so the payload the
+    host builds is wrapped into this view.  It stays a ``dict``, because other
+    plugins index the same bag by key.
+    """
+
+    __slots__ = ()
+
+    @property
+    def out(self):
+        return bool(self.get("out", False))
+
+    @property
+    def id(self):
+        return int(self.get("id", 0))
+
+    @property
+    def peer_id(self):
+        return int(self.get("peer_id", 0))
+
+    def __int__(self):
+        return int(self.get("peer_id", 0))
+
+
+class _Message(dict):
+    """One element of ``didReceiveNewMessages``'s message list.
+
+    tdesktop gives the C++ bridge only what it can read cheaply, and that is a
+    handful of plain values, so the host posts them as a dict.  Android
+    plugins, however, expect a ``MessageObject`` and reach for attributes:
+    ``msg.out``, ``msg.messageOwner.out``, ``msg.id``, ``msg.peerId()``.
+    Wrapping the dict keeps every attribute spelling working without inventing
+    an object hierarchy the plugins would then have to guess at.
+    """
+
+    __slots__ = ()
+
+    @property
+    def out(self):
+        return bool(self.get("out", False))
+
+    @property
+    def id(self):
+        return int(self.get("id", 0))
+
+    @property
+    def messageOwner(self):
+        return _MessageOwner(self)
+
+    def peerId(self):
+        return int(self.get("peer_id", 0))
+
+    def is_out(self):
+        return bool(self.get("out", False))
+
+    def __int__(self):
+        return int(self.get("id", 0))
+
+
+def _as_message(value):
+    """Wrap one payload dict into a _Message, leaving anything else alone."""
+    if type(value) is dict:
+        return _Message(value)
+    return value
+
+
+def _as_message_list(value):
+    """``args[1]`` of didReceiveNewMessages: a Java list of MessageObject."""
+    if isinstance(value, _JavaList):
+        return _JavaList(_as_message(item) for item in value)
+    if isinstance(value, (list, tuple)):
+        return _JavaList(_as_message(item) for item in value)
+    return value
+
+
+class _Args(dict):
+    """Android's ``Object... args`` bag: a dict that also behaves like Java.
+
+    A plugin reads the very same bag in three different ways depending on which
+    Android source it was written against, so all three have to work:
+
+    * ``args[0]`` / ``args[1]`` - positional, as in a Java ``Object[]``;
+    * ``args["peer"]`` - by name, which our host adds;
+    * ``args.size()`` / ``args.get(0)`` - the ``java.util.List`` spelling that
+      ``AutoOtVet.plugin:569-605`` uses on the message list.
+
+    An ``args`` with nothing in it arrives as ``None`` on Android, so ``post``
+    may legitimately pass ``None`` instead of an empty bag.
+    """
+
+    __slots__ = ("_ordered", "_event")
+
+    def __init__(self, mapping, event=None, positional=()):
+        super().__init__(mapping or {})
+        #: Lists become _JavaList so a plugin written against Android's
+        #: ArrayList can call .size()/.get(i) on a payload our host built as a
+        #: plain Python list - that is exactly what didReceiveNewMessages
+        #: delivers (AutoOtVet.plugin:569-605).
+        #
+        #: positional is the caller-built Object[] order (for the 3-argument
+        #: delegate it already leads with the dialog id and then repeats the
+        #: payload values).  Appending self.values() on top of it would double
+        #: them and make len(args) wrong, so: use positional when given, fall
+        #: back to insertion order otherwise.
+        items = tuple(positional) if positional else tuple(self.values())
+        self._ordered = tuple(_as_java_list(_as_message(item))
+                              for item in items)
+        self._event = event
+
+    # --- positional / Java array access ---------------------------------
+    def __getitem__(self, key):
+        if isinstance(key, int) and key not in self:
+            return self._ordered[key]
+        return super().__getitem__(key)
+
+    def __len__(self):
+        # Именно dict.__len__(self), а не len(self): переопределение __len__
+        # у подкласса dict делает len(self) рекурсивным и кончает дело
+        # RecursionError на первом же args.size() из плагина.
+        return max(dict.__len__(self), len(self._ordered))
+
+    def __iter__(self):
+        return iter(self._ordered) if self._ordered else iter(dict.keys(self))
+
+    def size(self):
+        """``java.util.List.size()`` - plugins call this more than ``len()``."""
+        return len(self._ordered)
+
+    def get(self, index, default=None):
+        """``java.util.List.get(int)`` - positional, never raises IndexError."""
+        try:
+            return self._ordered[index]
+        except IndexError:
+            if default is None and isinstance(index, str):
+                return dict.get(self, index, default)
+            return default
+
+    @property
+    def event(self):
+        """The Android ``int event`` argument of ``postNotification``."""
+        return self._event
 
 
 # ---------------------------------------------------------------------------

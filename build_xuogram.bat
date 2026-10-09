@@ -11,7 +11,7 @@ rem broken file does not hide the rest.
 rem ---------------------------------------------------------------------------
 setlocal
 
-if not exist "E:\xuogram\configure_xuogram.bat" (
+if not exist "%~dp0configure_xuogram.bat" (
     echo run configure_xuogram.bat first
     exit /b 1
 )
@@ -25,7 +25,9 @@ set "SETUPTOOLS_USE_DISTUTILS=stdlib"
 
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
 
-cd /d E:\xuogram
-cmake --build E:\xuogram\out --config %BUILD_CONFIG% -- -j 4 -k 0
+rem %~dp0, never a hardcoded E:\xuogram: the working root is E:\moeGram and
+rem a stale literal here made every build die with "run configure first".
+cd /d "%~dp0"
+cmake --build "%~dp0out" --config %BUILD_CONFIG% -- -j 6 -k 0
 
 echo BUILD_EXITCODE=%ERRORLEVEL%

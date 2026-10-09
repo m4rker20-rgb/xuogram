@@ -637,6 +637,22 @@ class Class(Object):
             return []
         return [name for name in dir(target) if not name.startswith("_")]
 
+    def getDeclaredMethods(self):  # noqa: N802
+        """Public callables declared on this class only.
+
+        ``eblannft_dex.plugin`` обходит цели хуков именно так. Без этого
+        метода обход падал в ``AttributeError``, и плагин писал
+        «gs hook err», ничего не навесив.
+        """
+        target = self._target
+        if target is None:
+            return []
+        return [
+            name for name, value in vars(target).items()
+            if not name.startswith("_")
+            and not isinstance(value, (staticmethod, classmethod))
+        ]
+
     def getDeclaredFields(self):  # noqa: N802
         target = self._target
         if target is None:

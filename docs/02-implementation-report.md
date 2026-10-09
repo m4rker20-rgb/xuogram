@@ -576,3 +576,121 @@ Git Credential Manager (он установлен) сам откроет окн�
 | коммитить ли раскладку в git | да, `github.com/m4rker20-rgb/xuogram` |
 | меню плагинов | **пункт в бургер-меню Telegram**, реализовано без патча |
 | `spam_collapse` | оставить честный отказ |
+
+---
+
+## 10. Шина уведомлений: как tdesktop заговорил с плагинами (октябрь 2026)
+
+Долгое время все 16 плагинов грузились «без ошибок» и при этом молчали:
+`auto_reply` не печатал свою строку `observer OK`. Виной были три
+независимые причины, и каждую пришлось найти отдельно.
+
+### 10.1. `NotificationCenter` в tdesktop не существует
+
+Плагины написаны под Android и ждут `org.telegram.messenger.NotificationCenter`.
+В tdesktop 7.2.10 такого класса **нет**: он удалён апстримом (ветка `dev`,
+коммит `d8594c0`, `history/notification.h` на GitHub отдаёт 404).
+
+Замена — `Data::Changes` (`tdesktop/Telegram/SourceFiles/data/data_changes.h:299`),
+набор rpl-потоков на изменения. Он доступен как `Main::Session::changes()`
+(`main/main_session.h:144-146`). Это **обычные публичные невиртуальные методы**,
+объявленные в заголовке, — то есть подписаться можно из нашего `.cpp`, ни разу
+не тронув `tdesktop/`. `HookRegistry` для этого не понадобился.
+
+Важное ограничение: подписываться надо только на **батченые** `*Updates()`.
+`data_changes.cpp:371-378` (`scheduleNotifications()` → `crl::on_main`) гарантирует,
+что они всегда срабатывают в GUI-потоке. А вот `realtimeXUpdates()` стреляет в
+потоке публикатора — это может быть сетевой поток MTP, и заходить в Python
+оттуда нельзя. Флаги одной сущности при этом сливаются в одно событие
+(`sendNotifications()`, `data_changes.cpp:85-89`).
+
+### 10.2. Соответствие событий Android и tdesktop
+
+| Событие плагина | Источник в tdesktop | Что получит плагин |
+|---|---|---|
+| `didReceiveNewMessages` | `MessageUpdate::Flag::NewAdded` (`history/history.cpp:1241`) | `args[0]` — bare-id диалога, `args[1]` — список сообщений |
+| `dialogsNeedReload` | `EntryUpdate::Flag::*` | литерала «reload» в tdesktop не существует |
+| `didSetNewWallpapper` (опечатка Telegram с двойной `p`) | `PeerUpdate::Flag::ChatWallPaper` (`data/data_peer.cpp:2011`) | `peer_id`, `user_id` |
+| `userInfoDidLoad` | `PeerUpdate::Flag::FullInfo` (`api/api_updates.cpp:259` + 18 сайтов) | то же |
+| `starUserGiftsLoaded` | `PeerUpdate::Flag::PeerGifts` (`data/data_user.cpp:214`) | то же |
+
+### 10.3. Три бага, найденные по дороге
+
+1. **Наблюдатель не регистрировался вовсе.** `_callback_for()` искал метод с
+   именем события (`didReceiveNewMessages`), а Android доставляет всё через общий
+   `didReceivedNotification(id, account, args)`. Метод не находился,
+   `addObserver` превращался в no-op, и ни один плагин ничего не получал.
+2. **Повторная подписка срабатывала N раз.** `addObserver` сравнивал
+   bound-методы по `is`, а в CPython `obj.m is obj.m` — всегда `False`.
+   Пришлось сравнивать по `__func__`/`__self__`.
+3. **`_Args.__len__` уходил в бесконечную рекурсию.** Переопределённый `__len__`
+   у подкласса `dict` делает `len(self)` рекурсивным — первый же
+   `args.size()` из плагина давал `RecursionError`.
+
+Отдельно: `args[1]` — это список, который строит C++ (обычный `list`), а плагин
+зовёт на нём `.size()` и `.get(i)` — методы `java.util.List`. Поэтому в шиме
+появился `_JavaList(list)`, а сообщения оборачиваются в `_Message`/`_MessageOwner`,
+чтобы `msg.messageOwner.out` (как в `AutoOtVet.plugin:569-605`) работало.
+
+### 10.4. Свой аккаунт: почему был `my_id=0`
+
+У плагинов не было id собственного аккаунта. `user_name(0)` уходит в
+`peerFromUser(UserId(0))`, а такого peer не существует, поэтому
+`UserConfig.getClientUserId()` возвращал 0. Теперь у приложения есть
+`HostCallbacks::currentUser`, отдающий словарь
+`{id, first_name, last_name, username, phone, premium, verified, bot, photo}`,
+а `client_utils.current_user()` его кэширует.
+
+### 10.5. Плагины грузятся только после входа в аккаунт
+
+`Startup` начинается намного раньше, чем появляется `Main::Session`. Если грузить
+плагины сразу, все 16 одинаково получают пустые данные и одинаково молчат.
+Теперь `Host::waitForAccount()` ждёт `accountReady()`
+(`Main::Session` есть и `userId().bare != 0`), с потолком 180 секунд — если
+залогиниться так и не вышло, плагины всё равно загрузятся, а в лог ляжет
+предупреждение.
+
+### 10.6. Живой результат
+
+```
+[xuogram] ждём аккаунт перед загрузкой плагинов
+[xuogram/menu] шина уведомлений подключена
+[xuogram/plugin] [auto_reply] load v1.5.0 my_id=8754539269
+[xuogram/plugin] [auto_reply] observer OK
+[xuogram] плагинов: 16, включено: 14
+```
+
+Два честных отказа остаются, и это не регрессия:
+`spam_collapse` и часть `eblannft_dex` несут DEX-payload, а xuogram — это
+CPython, не ART. Плагины, привязанные к Android-интерфейсу
+(`ChatActivity`, `ActionBar`), пишут «не найден класс» и продолжают работу.
+
+### 10.7. Грабли, на которые стоит наступить ещё раз
+
+- `producer.start(lifetime, cb)` **не существует**. У rvalue есть только
+  `start(onNext, onError, onDone)` (возвращает `lifetime` во временное значение)
+  и `start(onNext, onError, onDone, lifetime&)`. Правильная идиома — та же, что
+  в самом tdesktop: `producer | rpl::on_next(cb, lifetime)`.
+- Заголовочный путь — `rpl/lifetime.h`, а **не** `lib_rpl/rpl/lifetime.h`.
+- `PeerData::id` — публичное поле, а не метод. `UserData` в этой версии не имеет
+  `firstName()`/`lastName()` вообще: есть только `PeerData::name()`, поэтому имя
+  режется по первому пробелу.
+- `PyArg_ParseTupleAndKeywords` требует, чтобы число спецификаторов формата
+  совпадало с числом имён в `keywords[]`. Лишний `'s'` даёт
+  `SystemError: more argument specifiers than keyword list entries`.
+- **В `.bat` на этой машине — только ASCII и только CRLF.** Кириллица в `rem`
+  плюс LF-only заставили `cmd.exe` исполнять сам файл как команды
+  (`'xuogram.bat' is not recognized`, `'p' is not recognized`).
+- `out/live/xuogram.log` **дописывается**, а не перезаписывается: старые прогоны
+  остаются в начале файла и дают ложные `Traceback`. Читать надо хвост от
+  последней временной метки.
+
+### 10.8. Что ещё не сделано
+
+- `starsBalanceDidLoad` и `starsBalanceUpdated` не публикуются: в tdesktop это
+  не `Data::Changes`, а отдельный компонент `Data::Credits`
+  (`Main::Session::credits()`, `main_session.h:186-188`). Плагин `RichNft`
+  читает их через `getattr`, поэтому в обычном grep их не видно.
+- `kangel_plugins_manager` просит `pip install kangelpluginsmanager==1.4.1`, а в
+  раскладываемом `xuogram-python` модуля `pip` нет. Он ставится в
+  `E:\moeGram\xuogram\cmake\copy_python.cmake`.

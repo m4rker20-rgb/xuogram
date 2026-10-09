@@ -24,6 +24,17 @@ namespace Xuogram {
 // PluginHost, уже в GUI-потоке.
 void installTDesktopCallbacks(Python::HostCallbacks &callbacks);
 
+// Подписка на штатные потоки rpl (Data::Changes), которые публикуются в
+// Python-шину org.telegram.messenger.NotificationCenter. Вызывается из
+// installTDesktopCallbacks; ждёт появления Main::Session, потому что Startup
+// начинается намного раньше входа в аккаунт.
+void installNotificationBridge(Python::HostCallbacks &callbacks);
+
+// true, когда аккаунт авторизован (Main::Session есть и userId != 0).
+// Загрузчик плагинов ждёт этого: до входа get_account_instance() нечего
+// отдавать, и плагины, которые подписываются на уведомления, молчат.
+bool accountReady();
+
 // Кто обрабатывает нажатие пункта меню и открытие настроек. Ставится
 // PluginHost: только он умеет возвращаться в Python.
 void setBridgeMenuAction(std::function<void(quint32 handle)> action);

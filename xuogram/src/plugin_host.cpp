@@ -283,7 +283,43 @@ void Host::start() {
 	//
 	// Host — не QObject, поэтому перегрузки singleShot с контекстом нет:
 	// таймер одноразовый, так что ловить отмену нечего.
-	QTimer::singleShot(0, [this] { startLoader(); });
+	// Не сразу: ждём входа в аккаунт. Плагины на load подписываются на
+	// org.telegram.messenger.NotificationCenter и зовут
+	// get_account_instance(); пока сессии нет, все 16 падают одинаково и
+	// одинаково молчат (в живом логе это был my_id=0).
+	waitForAccount();
+}
+
+void Host::waitForAccount() {
+	// Ждём не «приложение запустилось», а «аккаунт есть». Причина в
+	// plugin_manager: плагины на load подписываются на
+	// org.telegram.messenger.NotificationCenter и зовут
+	// get_account_instance(). Пока сессии нет, все 16 падают одинаково и
+	// одинаково молчат — в живом логе это был my_id=0. Ждать полезно и
+	// безопасно: вход занимает секунды, а потолок нужен, чтобы клиент,
+	// которому так и не залогинились, всё равно получил плагины (без
+	// аккаунта они бесполезны, но меню и настройки работают).
+	auto poller = new QTimer();
+	poller->setInterval(1000);
+	QObject::connect(poller, &QTimer::timeout, poller, [this, poller] {
+		if (accountReady()) {
+			poller->stop();
+			startLoader();
+			return;
+		}
+		++_waitedSeconds;
+		if (_waitedSeconds < 180) {
+			return;
+		}
+		// Не залогинились за три минуты — грузим как есть, но говорим об
+		// этом в лог, иначе потом нечем объяснить «плагины молчат».
+		poller->stop();
+		writeLog(QStringLiteral(
+			"[xuogram] аккаунт не появился за 180 с — грузим плагины без него"));
+		startLoader();
+	});
+	poller->start();
+	writeLog(QStringLiteral("[xuogram] ждём аккаунт перед загрузкой плагинов"));
 }
 
 void Host::startLoader() {

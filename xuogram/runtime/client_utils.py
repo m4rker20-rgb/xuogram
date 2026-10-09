@@ -72,6 +72,34 @@ def _host(name, *args):
     return getter(*args)
 
 
+#: Кэш авторизованного пользователя на время сеанса. Аккаунт на десктопе
+#: ровно один и не меняется, а getClientUserId() спрашивают все 16 плагинов
+#: по нескольку раз за load.
+_current_user_cache = {}
+
+
+def current_user(account: int = 0) -> dict:
+    """Авторизованный пользователь как словарь; ``{}``, если входа нет.
+
+    Раньше id собственного аккаунта был недоступен вовсе: user_name(0) идёт в
+    peerFromUser(UserId(0)), такого peer не существует, и getClientUserId()
+    возвращал 0. Плагины с этим жили плохо, но молча - auto_reply писал
+    my_id=0 и не мог отличить свои сообщения от чужих, а
+    number_in_profile_randomizer_rn печатал «Ошибка при получении ID
+    пользователя».
+    """
+    global _current_user_cache
+    if _current_user_cache:
+        return _current_user_cache
+    try:
+        data = _host("current_user")
+    except UnsupportedOperation:
+        return {}
+    if isinstance(data, dict) and data:
+        _current_user_cache = dict(data)
+    return _current_user_cache
+
+
 # --------------------------------------------------------------------------- #
 # Screens
 # --------------------------------------------------------------------------- #
@@ -150,13 +178,13 @@ class UserConfig:
     # -- identity ------------------------------------------------------- #
 
     def getClientUserId(self) -> int:
-        return int(_host("current_user_id", self.account))
+        return int(current_user().get("id") or 0)
 
     def getUid(self) -> int:
         return self.getClientUserId()
 
     def getCurrentUser(self):
-        data = _host("current_user", self.account)
+        data = current_user()
         if not data:
             return None
         try:                                  # use the real shim class
@@ -166,10 +194,10 @@ class UserConfig:
             return _UserRecord(data)
 
     def isPremium(self) -> bool:
-        return bool(_host("is_premium", self.account))
+        return bool(current_user().get("premium"))
 
     def isVerified(self) -> bool:
-        return bool(_host("is_verified", self.account))
+        return bool(current_user().get("verified"))
 
     def getName(self) -> str:
         user = self.getCurrentUser()
@@ -195,9 +223,101 @@ class UserConfig:
         return "UserConfig(account=%d)" % self.account
 
 
+class _AccountInstance:
+    """``get_account_instance()`` result - the per-account host object.
+
+    Plugins reach for exactly one thing on it: ``getNotificationCenter()``
+    (``AutoOtVet.plugin:105``).  It is deliberately NOT the centre itself -
+    collapsing the two levels would make the Android call chain break.
+    """
+
+    __slots__ = ("account",)
+
+    def __init__(self, account: int = 0) -> None:
+        self.account = int(account or 0)
+
+    def getNotificationCenter(self):  # noqa: N802
+        from org.telegram.messenger import NotificationCenter
+
+        return NotificationCenter.getInstance(self.account)
+
+    def getUserConfig(self):  # noqa: N802
+        return UserConfig(self.account)
+
+    def getCurrentUser(self):
+        """Собственный аккаунт, как на Android, где центр держал ссылку на него."""
+        return UserConfig(self.account).getCurrentUser()
+
+    def getClientUserId(self) -> int:
+        return UserConfig(self.account).getClientUserId()
+
+    def isPremium(self) -> bool:
+        return bool(current_user().get("premium"))
+
+    def is_verified(self) -> bool:
+        return bool(current_user().get("verified"))
+
+    def __bool__(self) -> bool:
+        # ``if not ai:`` in AutoOtVet.plugin:101 - there is always one account
+        # on the desktop, so the only honest answer is True.
+        return True
+
+    def __int__(self) -> int:
+        return self.account
+
+    def __repr__(self) -> str:
+        return "AccountInstance(account=%d)" % self.account
+
+
 def get_account_instance(account: int = 0):
-    """Account record: ``account``, ``is_premium``, ``user_id``, ``name``."""
-    return _host("account_instance", int(account or 0))
+    """Account record: ``getNotificationCenter()``, ``account``, ``is_premium``.
+
+    Falls back to a plain :class:`_AccountInstance` when the host exposes no
+    richer record.  The returned object is truthy and exposes
+    ``getNotificationCenter()``, which is the only method the 16 reference
+    plugins call on it.
+    """
+    try:
+        record = _host("account_instance", int(account or 0))
+    except UnsupportedOperation:
+        return _AccountInstance(int(account or 0))
+    if record is None:
+        return _AccountInstance(int(account or 0))
+    if not hasattr(record, "getNotificationCenter"):
+        # Wrap whatever the host gave us so the Android shape still holds.
+        wrapper = _AccountInstance(int(account or 0))
+        return _AccountRecord(wrapper, record)
+    return record
+
+
+class _AccountRecord:
+    """Adds the Android accessors to a host-supplied account record."""
+
+    __slots__ = ("_inner", "_wrapper")
+
+    def __init__(self, wrapper, record) -> None:
+        self._wrapper = wrapper
+        self._inner = record
+
+    def getNotificationCenter(self):  # noqa: N802
+        return self._wrapper.getNotificationCenter()
+
+    def getUserConfig(self):  # noqa: N802
+        return UserConfig(self._wrapper.account)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __repr__(self) -> str:
+        return "AccountInstance(%r)" % (self._inner,)
+
+
+def get_notification_center(account: int = 0):
+    """Shortcut to the same object as ``get_account_instance()``'s centre."""
+    return get_account_instance(account).getNotificationCenter()
 
 
 def get_user_config(account: int = 0) -> "UserConfig":
@@ -214,10 +334,13 @@ def get_me(account: int = 0):
 
 
 def is_premium(account: int = 0) -> bool:
-    try:
-        return bool(_host("is_premium", int(account or 0)))
-    except UnsupportedOperation:
-        return False
+    """True for a signed-in premium user.
+
+    Раньше здесь стоял прямой вызов несуществующего ``is_premium`` на нативном
+    модуле, поэтому функция всегда возвращала False - то есть молча врала
+    про владение подпиской.
+    """
+    return bool(current_user().get("premium"))
 
 
 def get_app_version() -> str:

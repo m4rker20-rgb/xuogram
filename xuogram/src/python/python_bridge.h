@@ -152,6 +152,18 @@ struct HostCallbacks {
 	// "window_id"}. В отличие от activeWindowTitle не теряет id чата.
 	std::function<QHash<QString, QVariant>()> activeWindow;
 
+	// Авторизованный пользователь как словарь: {"id", "first_name",
+	// "last_name", "username", "phone", "premium", "bot", "verified",
+	// "photo"}. Пустой, пока вход не выполнен.
+	//
+	// Отдельная функция, а не сборка из userName/userField, потому что id
+	// собственного аккаунта через них не достаётся: peerFromUser(0) не
+	// существует, и UserConfig.getClientUserId() молча возвращал 0 — плагин
+	// number_in_profile_randomizer_rn печатал «Ошибка при получении ID
+	// пользователя», а auto_reply писал my_id=0 и не мог отличить свои
+	// сообщения от чужих.
+	std::function<QHash<QString, QVariant>()> currentUser;
+
 	// Имя класса по find_class() ищет сам мост: он обходит sys.modules,
 	// и приложение в этом не участвует.
 
@@ -165,6 +177,29 @@ struct HostCallbacks {
 };
 
 void setHostCallbacks(HostCallbacks callbacks) noexcept;
+
+// -------------------------------------------------------------------------
+// postNotification — доставить событие в Python-шину NotificationCenter.
+//
+// Зачем отдельная функция, а не ещё один слот HostCallbacks: её зовут НЕ из
+// Python, а из C++-слоя tdesktop (см. src/notification_bridge.cpp), который
+// подписан на штатные потоки rpl и уже находится в GUI-потоке. Слот в
+// HostCallbacks по определению ставится кодом, знакомым с Qt, и ходил бы
+// через runOnUiThread — лишний переход на тот же поток, который сейчас же
+// выполняет вызов.
+//
+// event    — имя константы Android ("didReceiveNewMessages", …).
+// payload  — именованные аргументы события; порядок словаря значим:
+//            NotificationCenter склеивает его в позиционный Object[] так,
+//            что args[0] — dialog id, args[1] — список сообщений, как ждёт
+//            AutoOtVet.plugin:569-605.
+// dialogId — значение первого позиционного аргумента (0, если его нет).
+// -------------------------------------------------------------------------
+void postNotification(const QString &event, qint64 dialogId,
+					  const QVariantMap &payload);
+
+// Сколько событий доставлено и доставлено ли хоть что-нибудь (для тестов).
+quint64 postedNotificationCount() noexcept;
 
 // -------------------------------------------------------------------------
 // GilScope — временный отпуск GIL.

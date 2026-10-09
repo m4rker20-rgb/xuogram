@@ -23,9 +23,9 @@ set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=help"
-rem Хвост аргументов без самого действия. %* начинается с %1, поэтому
-rem "xuogram.bat smoke --keep-open" передал бы в smoke_test.py лишнее слово
-rem "smoke" и тот ответил бы unrecognized arguments.
+rem Arguments after the action itself. %* starts with %1, so without this
+rem "xuogram.bat smoke --keep-open" passed the literal word "smoke" on to
+rem smoke_test.py, which answered "unrecognized arguments: smoke".
 set "REST="
 if not "%~2"=="" set "REST=%*"
 if defined REST set "REST=%REST:*%~1 =%"

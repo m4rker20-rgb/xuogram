@@ -41,15 +41,15 @@ set "SETUPTOOLS_USE_DISTUTILS=stdlib"
 
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
 
-cd /d E:\xuogram
+cd /d "%~dp0"
 
-cmake -S E:\xuogram -B E:\xuogram\out ^
+cmake -S "%~dp0." -B "%~dp0out" ^
   -G "Ninja Multi-Config" ^
   -DCMAKE_MAKE_PROGRAM="C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe" ^
   -DTDESKTOP_API_ID=611335 ^
   -DTDESKTOP_API_HASH=d524b414d21f4d37f08684c1df41ac9c ^
   -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
   -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
-  -DNUGET_EXE=E:/xuogram/ThirdParty/NuGet/nuget.exe
+  -DNUGET_EXE=%~dp0ThirdParty/NuGet/nuget.exe
 
 echo CONFIGURE_EXITCODE=%ERRORLEVEL%

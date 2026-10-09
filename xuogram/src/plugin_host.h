@@ -47,11 +47,18 @@ private:
 
 	bool bringUpInterpreter();
 	void loadEverything();
+	void waitForAccount();
 	void startLoader();
 
 	bool _ready = false;
 	QString _error;
 	int _nextPluginId = 1;
+
+	// Сколько секунд ждём входа в аккаунт перед загрузкой плагинов.
+	// Потолок нужен, чтобы клиент, которому так и не залогинились, всё равно
+	// получил плагины: без аккаунта они бесполезны, но меню и настройки
+	// работают.
+	int _waitedSeconds = 0;
 
 	// Признаки жизни потока загрузки.
 	//
