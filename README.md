@@ -1,7 +1,4 @@
-# xuoGram 0.2alpha
-
-> **Версия 0.2alpha** — ранняя разработка. API плагинов и хост-точки
-> могут меняться между релизами.
+# xuoGram
 
 **xuoGram** — форк **Telegram Desktop** (Windows) со встроенной системой WASM-плагинов.
 Никаких встроенных плагинов и минимальные правки приложения: **сам Telegram работает
@@ -9,38 +6,32 @@
 песочнице wasmtime; доступ к возможностям — только через permissions в манифесте
 плагина (`manifest.toml`).
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                        Telegram Desktop (C++)                      │
-│                                                                    │
-│  Chat / Gifts / Payments / Settings ...  (штатный код, без правок) │
-│      │                    │                       │                │
-│      ▼                    ▼                       ▼                │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │                gram/ (мост xuoGram, ~3300 строк)             │   │
-│  │   plugins_bridge.cpp — dispatch хуков в хост, ask/notify     │   │
-│  │   ui_dom.cpp — UI-DOM: снимок дерева, применение правок      │   │
-│  │   ui_overlay.cpp — плавающие виджеты (blur, drag)            │   │
-│  │   settings_xuogram.cpp — панель управления плагинами         │   │
-│  └──────────────────────────┬──────────────────────────────────┘   │
-│                             │ extern "C" (статическая линковка)    │
-└─────────────────────────────┼──────────────────────────────────────┘
-                              ▼
-┌────────────────────────────────────────────────────────────────────┐
-│            plugin-host (Rust + wasmtime 50, ~2900 строк)           │
-│                                                                    │
-│  router.rout — реестр установленных плагинов                       │
-│  Registry — загрузка .moi, sandbox, dispatch hooks                 │
-│  settings_store — декларативные настройки плагинов (settings.toml) │
-│  guard — второй контур песочницы: zig-guard (realpath)             │
-└──────────────────────────┬─────────────────────────────────────────┘
-                           │ WASI (preopen только папки плагина)
-                           ▼
-┌────────────────────────────────────────────────────────────────────┐
-│                     Плагины: <app>/plugins/*.moi                   │
-│      main.wash (WebAssembly Text) + manifest.toml                  │
-│      функции hook_<имя>(ptr, len) получают JSON-событие            │
-└────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph TG["Telegram Desktop (C++)"]
+        stock["Штатный код без правок:<br/>Chat · Gifts · Payments · Settings"]
+        subgraph BR["gram/ — мост xuoGram (~3300 строк)"]
+            bridge["plugins_bridge.cpp<br/>dispatch хуков, ask/notify"]
+            uidom["ui_dom.cpp<br/>UI-DOM: снимок дерева, правки"]
+            uiov["ui_overlay.cpp<br/>плавающие виджеты (blur, drag)"]
+            settings["settings_xuogram.cpp<br/>панель управления плагинами"]
+        end
+        stock --> BR
+    end
+
+    subgraph HOST["plugin-host (Rust + wasmtime 50, ~2900 строк)"]
+        router["router.rout — реестр плагинов"]
+        registry["Registry — загрузка .moi,<br/>sandbox, dispatch hooks"]
+        sstore["settings_store —<br/>декларативные настройки"]
+        guard["guard — второй контур:<br/>zig-guard (realpath)"]
+    end
+
+    subgraph PLUG["Плагины: &lt;app&gt;/plugins/*.moi"]
+        moi["main.wash (WebAssembly Text)<br/>+ manifest.toml<br/>hook_&lt;имя&gt;(ptr, len) ← JSON-событие"]
+    end
+
+    BR ==>|"extern C (статическая линковка)"| HOST
+    HOST ==>|"WASI (preopen только папки плагина)"| PLUG
 ```
 
 ## Состав репозитория
@@ -89,17 +80,19 @@
 
 ### UI-DOM — универсальный доступ плагинов к интерфейсу
 
-```
- Клиент                         Плагин
- ──────                         ──────
- 1. снимок QWidget-дерева ────▶ hook_ui.ready(payload {"tree":...})
-                                 │
- 2. плагин ищет узлы ◀────────── xuo.ui_find(name)
-    и копит правки ──────────── xuo.ui_set / xuo.ui_invoke / xuo.ui_create
-                                 │
- 3. клиент применяет правки ◀── rewrite {"ui_edits":[...]}
-    + реестр правок с QPointer и таймером reapply 2с
-      (правки переживают пересоздание виджетов)
+```mermaid
+sequenceDiagram
+    participant C as Клиент (ui_dom.cpp)
+    participant H as Хост (plugin-host)
+    participant P as Плагин
+
+    C->>H: dispatch ui.ready (payload {"tree": снимок QWidget-дерева})
+    H->>P: hook_ui.ready(ptr, len)
+    P->>H: xuo.ui_find(name) — найти узел в снимке
+    H-->>P: узел (JSON)
+    P->>H: xuo.ui_set / ui_invoke / ui_create — накопить правки
+    H-->>C: rewrite {"ui_edits":[...]}
+    C->>C: применить правки + реестр (QPointer)<br/>+ таймер reapply 2с (правки переживают<br/>пересоздание виджетов)
 ```
 
 | Импорт | Действие |
@@ -266,17 +259,19 @@ hooks = ["ui.ready", "ui.changed"]
 
 Ask-хук возвращает JSON-конверт через `xuo.rewrite`; клиент разбирает `action`:
 
-```
-gift.send (перед отправкой подарка):
-  {"action":"local"}                     — локальная карточка без оплаты
-  {"action":"deny","message":"..."}      — отменить + тост
-  (нет ответа)                           — штатное поведение клиента
-
-balance.get (какой баланс показывать):
-  {"action":"override","stars":740,"ton":0.75}
-
-payments.send (перед оплатой):
-  {"action":"deny","message":"..."}
+```mermaid
+flowchart LR
+    subgraph GS["gift.send — перед отправкой подарка"]
+        gs1["{"action":"local"}<br/>локальная карточка без оплаты"]
+        gs2["{"action":"deny","message":"..."}<br/>отменить + тост"]
+        gs3["нет ответа<br/>штатное поведение клиента"]
+    end
+    subgraph BG["balance.get — какой баланс показывать"]
+        bg1["{"action":"override",<br/>"stars":740,"ton":0.75}"]
+    end
+    subgraph PS["payments.send — перед оплатой"]
+        ps1["{"action":"deny","message":"..."}"]
+    end
 ```
 
 ### Пример: оверлей (примеры/overlay)
@@ -284,11 +279,12 @@ payments.send (перед оплатой):
 Плагин на каждый `ui.ready`/`ui.changed` создаёт плавающую плашку
 со скруглением, blur-подложкой и перетаскиванием мышью:
 
-```
-hook_ui.ready:
-  show=true  → ui_create("xuo-overlay-main", {"x":60,"y":60,"w":240,"h":140,
-                                            "radius":16,"blur":true,"text":"xuoGram"})
-  show=false → ui_invoke("xuo-overlay-main", "hide")
+```mermaid
+flowchart TD
+    A{"hook_ui.ready:<br/>настройка show?"}
+    A -->|"show=true"| B["ui_create('xuo-overlay-main',<br/>{x:60, y:60, w:240, h:140,<br/>radius:16, blur:true, text:'xuoGram'})"]
+    A -->|"show=false"| C["ui_invoke('xuo-overlay-main', 'hide')"]
+    B --> D["плавающая плашка: скругление,<br/>blur-подложка, drag мышью"]
 ```
 
 ### Правила WAT-плагинов (проверено на практике)
