@@ -265,17 +265,27 @@ Ask-хук возвращает JSON-конверт через `xuo.rewrite`; к
 ```mermaid
 flowchart LR
     subgraph GS["gift.send — перед отправкой подарка"]
-        gs1["&#123;&quot;action&quot;:&quot;local&quot;&#125;<br/>локальная карточка без оплаты"]
-        gs2["&#123;&quot;action&quot;:&quot;deny&quot;,&quot;message&quot;:...&#125;<br/>отменить + тост"]
+        gs1["local<br/>локальная карточка без оплаты"]
+        gs2["deny + message<br/>отменить + тост"]
         gs3["нет ответа<br/>штатное поведение клиента"]
     end
     subgraph BG["balance.get — какой баланс показывать"]
-        bg1["&#123;&quot;action&quot;:&quot;override&quot;,<br/>&quot;stars&quot;:740,&quot;ton&quot;:0.75&#125;"]
+        bg1["override<br/>stars + ton"]
     end
     subgraph PS["payments.send — перед оплатой"]
-        ps1["&#123;&quot;action&quot;:&quot;deny&quot;,&quot;message&quot;:...&#125;"]
+        ps1["deny + message<br/>оплата не идёт"]
     end
 ```
+
+Ответы ask-хуков (JSON-конверт через `xuo.rewrite`):
+
+| Хук | Ответ | Значение |
+|---|---|---|
+| `gift.send` | `{"action":"local"}` | локальная карточка без оплаты |
+| `gift.send` | `{"action":"deny","message":"..."}` | отменить + тост |
+| `gift.send` | *(нет ответа)* | штатное поведение клиента |
+| `balance.get` | `{"action":"override","stars":740,"ton":0.75}` | подмена показываемого баланса |
+| `payments.send` | `{"action":"deny","message":"..."}` | оплата запрещена плагином |
 
 ### Пример: оверлей (примеры/overlay)
 
@@ -330,5 +340,4 @@ calc|cfg|echo|gift|ui          тестовые прогоны соответс�
 ## Лицензия
 
 Исходный код xuoGram (мост клиента, хост плагинов, zig-guard, примеры плагинов) —
-**Apache License 2.0**. Форк Telegram Desktop как основа приложения остаётся под
-GPL-3.0 (унаследовано); наш добавленный код распространяется по Apache-2.0.
+**Apache License 2.0** (см. [LICENSE](LICENSE)).
