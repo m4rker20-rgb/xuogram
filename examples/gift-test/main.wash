@@ -1,0 +1,386 @@
+(module
+  ;; xuoGram Gift Test — локальные подарки + виртуальный баланс.
+  ;;
+  ;; hook_on_outgoing_message:
+  ;;   текст ".gift <звёзды> [подпись...]" — rewrite:
+  ;;   {"media":{"kind":"gift","payload":"<звёзды>","caption":"..."}}
+  ;;   Клиент создаёт локальную карточку (без оплаты).
+  ;;
+  ;; hook_gift.send (хост-точка gift.send, экспорт = hook_<имя хука>):
+  ;;   kind = "gift"   — подарок из каталога (профиль -> подарить),
+  ;;   kind = "resale" — NFT (уникальный подарок) с ресейла; валюту даёт
+  ;;                     поле currency: "stars" | "ton".
+  ;;   Ответ плагина: {"action":"local"} — клиент создаёт локальную
+  ;;   карточку; {"action":"deny","message":...} — отмена с сообщением.
+  ;;
+  ;; Виртуальный баланс: настройки balance_stars / balance_ton; при
+  ;; deduct_balance=true цена списывается, при нехватке — deny.
+  ;;
+  ;; hook_balance.get (хост-точка balance.get): клиент спрашивает, какой
+  ;; баланс показывать. show_balance=true (нет ключа = вкл) ->
+  ;; {"action":"override","stars":<баланс>,"ton":<баланс>}.
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "rewrite" (func $rewrite (param i32 i32)))
+  (import "xuo" "setting_get" (func $setting_get (param i32 i32 i32) (result i32)))
+  (import "xuo" "setting_num" (func $setting_num (param i32 i32) (result f64)))
+  (import "xuo" "setting_set_num" (func $setting_set_num (param i32 i32 f64) (result i32)))
+  (import "xuo" "payload_get" (func $payload_get (param i32 i32 i32) (result i32)))
+  (import "xuo" "payload_num" (func $payload_num (param i32 i32) (result f64)))
+  (import "xuo" "num_to_text" (func $num_to_text (param f64 i32) (result i32)))
+
+  (memory (export "memory") 2)
+
+  ;; ---------------------------------------------------------------- data
+  ;; 3000: ячейка len для setting_get / payload_get
+  ;; 3108: длина собранного rewrite
+  ;; 20000: буфер сборки rewrite (далеко от шаблонов)
+  ;; 4096: паттерн "text":" (8 байт)
+  (data (i32.const 4096) "\22text\22:\22")
+  ;; 4104: ".gift " (6 байт)
+  (data (i32.const 4104) ".gift ")
+  ;; 4120: ключ enabled (7 байт)
+  (data (i32.const 4120) "enabled")
+  ;; 4130: ключ default_caption (15 байт)
+  (data (i32.const 4130) "default_caption")
+  ;; 4150: ключ local_profile (13 байт)
+  (data (i32.const 4150) "local_profile")
+  ;; 4165: ключ local_resale (12 байт)
+  (data (i32.const 4165) "local_resale")
+  ;; 4180: ключ deduct_balance (14 байт)
+  (data (i32.const 4180) "deduct_balance")
+  ;; 4200: ключ balance_stars (13 байт)
+  (data (i32.const 4200) "balance_stars")
+  ;; 4220: ключ balance_ton (11 байт)
+  (data (i32.const 4220) "balance_ton")
+  ;; 4240: init
+  (data (i32.const 4240) "gift-test: init ok")  ;; 18
+  ;; 4270: поля события
+  (data (i32.const 4270) "kind")                     ;; 4
+  (data (i32.const 4280) "\22resale\22")             ;; 8 (JSON-строка)
+  (data (i32.const 4290) "currency")                 ;; 8
+  (data (i32.const 4300) "\22ton\22")                ;; 5 (JSON-строка)
+  (data (i32.const 4310) "stars")                    ;; 5
+  (data (i32.const 4320) "ton")                      ;; 3
+  ;; 4330: ключ show_balance (12 байт)
+  (data (i32.const 4330) "show_balance")
+  ;; 5300: {"action":"override","stars":  (29 байт)
+  (data (i32.const 5300) "\7b\22action\22:\22override\22,\22stars\22:")
+  ;; 5340: ,"ton":  (7 байт)
+  (data (i32.const 5340) "\2c\22ton\22:")
+  ;; 4800: media-JSON шаблоны (как в echo-reply)
+  ;; 4800: {"media":{"kind":"   (18 байт)
+  (data (i32.const 4800) "\7b\22media\22:\7b\22kind\22:\22")
+  ;; 4820: ","caption":"  (13 байт: закрыть kind, ключ caption)
+  (data (i32.const 4820) "\22\2c\22caption\22:\22")
+  ;; 4840: gift (kind)
+  (data (i32.const 4840) "gift")
+  ;; 4860: ,"payload":"  (13 байт: закрыть caption, ключ payload)
+  (data (i32.const 4860) "\22\2c\22payload\22:\22")
+  ;; 4880: "}}   (3 байта)
+  (data (i32.const 4880) "\22\7d\7d")
+  ;; 4890: {"action":"local"}  (18 байт)
+  (data (i32.const 4890) "\7b\22action\22:\22local\22\7d")
+  ;; 4920: {"action":"deny","message":"Недостаточно звёзд на виртуальном балансе"}  (108 байт)
+  (data (i32.const 4920) "{\22action\22:\22deny\22,\22message\22:\22\d0\9d\d0\b5\d0\b4\d0\be\d1\81\d1\82\d0\b0\d1\82\d0\be\d1\87\d0\bd\d0\be \d0\b7\d0\b2\d1\91\d0\b7\d0\b4 \d0\bd\d0\b0 \d0\b2\d0\b8\d1\80\d1\82\d1\83\d0\b0\d0\bb\d1\8c\d0\bd\d0\be\d0\bc \d0\b1\d0\b0\d0\bb\d0\b0\d0\bd\d1\81\d0\b5\22}")
+  ;; 5100: {"action":"deny","message":"Недостаточно TON на виртуальном балансе"}  (101 байт)
+  (data (i32.const 5100) "{\22action\22:\22deny\22,\22message\22:\22\d0\9d\d0\b5\d0\b4\d0\be\d1\81\d1\82\d0\b0\d1\82\d0\be\d1\87\d0\bd\d0\be TON \d0\bd\d0\b0 \d0\b2\d0\b8\d1\80\d1\82\d1\83\d0\b0\d0\bb\d1\8c\d0\bd\d0\be\d0\bc \d0\b1\d0\b0\d0\bb\d0\b0\d0\bd\d1\81\d0\b5\22}")
+
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  (func $memeq (param $a i32) (param $b i32) (param $n i32) (result i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cmp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (if (i32.ne (i32.load8_u (i32.add (local.get $a) (local.get $k)))
+                    (i32.load8_u (i32.add (local.get $b) (local.get $k))))
+          (then (return (i32.const 0))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cmp)))
+    (i32.const 1))
+
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $k))
+                    (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; настройка по ключу -> (ptr или 0); len в 3000
+  (func $get_set (param $ka i32) (param $kl i32) (result i32)
+    (call $setting_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+
+  ;; переключатель включён? (JSON "true": первый байт 't'; нет ключа = вкл)
+  (func $is_on (param $ka i32) (param $kl i32) (result i32)
+    (local $p i32)
+    (local.set $p (call $get_set (local.get $ka) (local.get $kl)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 1))))
+    (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)))
+
+  ;; поле события — строка, равная value (в JSON-кавычках)?
+  (func $payload_is (param $ka i32) (param $kl i32) (param $va i32) (param $vl i32) (result i32)
+    (local $p i32)
+    (local.set $p (call $payload_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 3000)) (local.get $vl)) (then (return (i32.const 0))))
+    (call $memeq (local.get $p) (local.get $va) (local.get $vl)))
+
+  ;; списать price с виртуального баланса (ключ ka/kl).
+  ;; 1 = ок (списано или списание выключено), 0 = не хватает средств.
+  (func $spend (param $ka i32) (param $kl i32) (param $price f64) (result i32)
+    (local $bal f64)
+    (if (i32.eqz (call $is_on (i32.const 4180) (i32.const 14)))
+      (then (return (i32.const 1))))
+    (local.set $bal (call $setting_num (local.get $ka) (local.get $kl)))
+    (if (f64.lt (local.get $bal) (local.get $price)) (then (return (i32.const 0))))
+    (drop (call $setting_set_num (local.get $ka) (local.get $kl)
+      (f64.sub (local.get $bal) (local.get $price))))
+    (i32.const 1))
+
+  ;; целое из десятичных цифр; не цифра -> -1
+  (func $parse_int (param $p i32) (param $n i32) (result i32)
+    (local $i i32) (local $v i32) (local $c i32)
+    (local.set $v (i32.const 0))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (local.set $c (i32.load8_u (i32.add (local.get $p) (local.get $i))))
+        (if (i32.or (i32.lt_u (local.get $c) (i32.const 48))
+                    (i32.gt_u (local.get $c) (i32.const 57)))
+          (then (return (i32.const -1))))
+        (local.set $v (i32.add (i32.mul (local.get $v) (i32.const 10))
+                               (i32.sub (local.get $c) (i32.const 48))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (local.get $v))
+
+  ;; ------------------------------------------------------------ сборка
+  ;; {"media":{"kind":"gift","caption":"<cap>","payload":"<id>"}}
+  ;; cap: (cptr, clen) — caption; raw=0 — это JSON-строка настройки
+  ;; (срезать кавычки), raw=1 — сырые байты из команды (не срезать).
+  ;; id: (iptr, ilen). Результат в 20000, len в 3108.
+  (func $build_gift (param $iptr i32) (param $ilen i32) (param $cptr i32) (param $clen i32) (param $raw i32) (result i32)
+    (local $w i32)
+    (local.set $w (i32.const 20000))
+    ;; {"media":{"kind":"  (18)
+    (call $memcpy (local.get $w) (i32.const 4800) (i32.const 18))
+    (local.set $w (i32.add (local.get $w) (i32.const 18)))
+    ;; gift (4)
+    (call $memcpy (local.get $w) (i32.const 4840) (i32.const 4))
+    (local.set $w (i32.add (local.get $w) (i32.const 4)))
+    ;; ","caption":"  (13)
+    (call $memcpy (local.get $w) (i32.const 4820) (i32.const 13))
+    (local.set $w (i32.add (local.get $w) (i32.const 13)))
+    ;; caption
+    (if (local.get $raw)
+      (then
+        ;; сырые байты из команды: как есть
+        (if (local.get $clen)
+          (then
+            (call $memcpy (local.get $w) (local.get $cptr) (local.get $clen))
+            (local.set $w (i32.add (local.get $w) (local.get $clen)))))
+        )
+      (else
+        ;; JSON-строка настройки: срезать кавычки
+        (if (i32.ge_u (local.get $clen) (i32.const 2))
+          (then
+            (call $memcpy (local.get $w)
+              (i32.add (local.get $cptr) (i32.const 1))
+              (i32.sub (local.get $clen) (i32.const 2)))
+            (local.set $w (i32.add (local.get $w) (i32.sub (local.get $clen) (i32.const 2)))))
+          (else
+            (if (local.get $clen)
+              (then
+                (call $memcpy (local.get $w) (local.get $cptr) (local.get $clen))
+                (local.set $w (i32.add (local.get $w) (local.get $clen)))))))))
+    ;; ,"payload":"  (13)
+    (call $memcpy (local.get $w) (i32.const 4860) (i32.const 13))
+    (local.set $w (i32.add (local.get $w) (i32.const 13)))
+    ;; payload = id
+    (call $memcpy (local.get $w) (local.get $iptr) (local.get $ilen))
+    (local.set $w (i32.add (local.get $w) (local.get $ilen)))
+    ;; "}}  (3)
+    (call $memcpy (local.get $w) (i32.const 4880) (i32.const 3))
+    (local.set $w (i32.add (local.get $w) (i32.const 3)))
+    (i32.store (i32.const 3108) (i32.sub (local.get $w) (i32.const 20000)))
+    (i32.const 20000))
+
+  ;; ------------------------------------------------------------ хуки
+  (func $hook_on_outgoing_message (export "hook_on_outgoing_message") (param $ptr i32) (param $len i32)
+    (local $idx i32) (local $t0 i32) (local $tend i32) (local $idlen i32)
+    (local $rp i32) (local $cap i32) (local $caplen i32) (local $k i32)
+    (local $cmdCap i32) (local $raw i32) (local $stars i32)
+    ;; включена ли команда
+    (if (i32.eqz (call $is_on (i32.const 4120) (i32.const 7))) (then (return)))
+    ;; ищем "text":"
+    (local.set $idx (call $find (local.get $ptr) (local.get $len)
+                                (i32.const 4096) (i32.const 8)))
+    (if (i32.lt_s (local.get $idx) (i32.const 0)) (then (return)))
+    (local.set $t0 (i32.add (i32.add (local.get $ptr) (local.get $idx)) (i32.const 8)))
+    ;; текст начинается с ".gift "?
+    (if (i32.eqz (call $memeq (local.get $t0) (i32.const 4104) (i32.const 6)))
+      (then (return)))
+    ;; число звёзд: до пробела или закрывающей кавычки
+    (local.set $k (i32.add (local.get $t0) (i32.const 6)))
+    (block $end
+      (loop $scan
+        (br_if $end (i32.eq (i32.load8_u (local.get $k)) (i32.const 34)))
+        (br_if $end (i32.eq (i32.load8_u (local.get $k)) (i32.const 32)))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $scan)))
+    (local.set $idlen (i32.sub (local.get $k) (i32.add (local.get $t0) (i32.const 6))))
+    (if (i32.eqz (local.get $idlen)) (then (return)))
+    ;; цена команды — само число звёзд; списать с виртуального баланса
+    (local.set $stars (call $parse_int
+      (i32.add (local.get $t0) (i32.const 6)) (local.get $idlen)))
+    (if (i32.lt_s (local.get $stars) (i32.const 1)) (then (return)))
+    (if (i32.eqz (call $spend (i32.const 4200) (i32.const 13)
+                              (f64.convert_i32_s (local.get $stars))))
+      (then
+        ;; не хватает звёзд: отменить отправку, показать сообщение
+        (call $rewrite (i32.const 4920) (i32.const 108))
+        (return)))
+    ;; конец значения text: закрывающая кавычка
+    (local.set $tend (local.get $k))
+    (block $f1
+      (loop $s1
+        (br_if $f1 (i32.eq (i32.load8_u (local.get $tend)) (i32.const 34)))
+        (local.set $tend (i32.add (local.get $tend) (i32.const 1)))
+        (br $s1)))
+    ;; caption: из команды (после числа, до кавычки) или из настроек.
+    ;; raw=1 — сырые байты из команды (кавычки JSON не срезать).
+    (local.set $cap (i32.const 0))
+    (local.set $caplen (i32.const 0))
+    (local.set $raw (i32.const 0))
+    (local.set $cmdCap (local.get $k))
+    ;; пропустить пробелы после числа, остановиться на не-пробеле/кавычке
+    (block $sp2
+      (loop $sp3
+        (br_if $sp2
+          (i32.or
+            (i32.ne (i32.load8_u (local.get $cmdCap)) (i32.const 32))
+            (i32.ge_u (local.get $cmdCap) (local.get $tend))))
+        (local.set $cmdCap (i32.add (local.get $cmdCap) (i32.const 1)))
+        (br $sp3)))
+    ;; если до кавычки есть текст — это подпись из команды
+    (if (i32.lt_u (local.get $cmdCap) (local.get $tend))
+      (then
+        (local.set $cap (local.get $cmdCap))
+        (local.set $caplen (i32.sub (local.get $tend) (local.get $cmdCap)))
+        (local.set $raw (i32.const 1))))
+    ;; если подписи в команде нет — берём настройку default_caption
+    (if (i32.eqz (local.get $caplen))
+      (then
+        (local.set $cap (call $get_set (i32.const 4130) (i32.const 15)))
+        (if (local.get $cap)
+          (then (local.set $caplen (i32.load (i32.const 3000))))
+          (else (local.set $caplen (i32.const 0))))
+        (local.set $raw (i32.const 0))))
+    ;; собрать rewrite (raw=1 — не срезать кавычки caption)
+    (local.set $rp (call $build_gift
+      (i32.add (local.get $t0) (i32.const 6)) (local.get $idlen)
+      (local.get $cap) (local.get $caplen) (local.get $raw)))
+    (call $rewrite (local.get $rp) (i32.load (i32.const 3108))))
+
+  ;; gift.send: пользователь покупает подарок (профиль -> подарить -> отправить
+  ;; или NFT с ресейла). Экспорт = hook_<имя хука>.
+  ;;   local_profile / local_resale = false -> не мешаем штатной покупке.
+  ;;   price: gift -> stars; resale -> stars или ton (по currency).
+  ;;   списание включено и средств не хватает -> deny с сообщением.
+  ;;   иначе -> {"action":"local"}: клиент создаёт локальную карточку.
+  (func (export "hook_gift.send") (param $ptr i32) (param $len i32)
+    (local $price f64) (local $bk i32) (local $bl i32) (local $ton i32)
+    (local.set $price (f64.const 0))
+    (local.set $bk (i32.const 4200))
+    (local.set $bl (i32.const 13))
+    (local.set $ton (i32.const 0))
+    (if (call $payload_is (i32.const 4270) (i32.const 4) (i32.const 4280) (i32.const 8))
+      (then
+        ;; NFT (уникальный подарок) с ресейла
+        (if (i32.eqz (call $is_on (i32.const 4165) (i32.const 12))) (then (return)))
+        (if (call $payload_is (i32.const 4290) (i32.const 8) (i32.const 4300) (i32.const 5))
+          (then
+            ;; оплата в TON
+            (local.set $price (call $payload_num (i32.const 4320) (i32.const 3)))
+            (local.set $bk (i32.const 4220))
+            (local.set $bl (i32.const 11))
+            (local.set $ton (i32.const 1)))
+          (else
+            ;; оплата в звёздах
+            (local.set $price (call $payload_num (i32.const 4310) (i32.const 5))))))
+      (else
+        ;; обычный подарок из каталога
+        (if (i32.eqz (call $is_on (i32.const 4150) (i32.const 13))) (then (return)))
+        (local.set $price (call $payload_num (i32.const 4310) (i32.const 5)))))
+    (if (i32.eqz (call $spend (local.get $bk) (local.get $bl) (local.get $price)))
+      (then
+        (if (local.get $ton)
+          (then (call $rewrite (i32.const 5100) (i32.const 101)))
+          (else (call $rewrite (i32.const 4920) (i32.const 108))))
+        (return)))
+    (call $rewrite (i32.const 4890) (i32.const 18)))
+
+  ;; balance.get: клиент спрашивает, какой баланс показывать в «Звёздах
+  ;; Telegram». show_balance=true (нет ключа = вкл) ->
+  ;; {"action":"override","stars":<баланс>,"ton":<баланс>}.
+  (func (export "hook_balance.get") (param $ptr i32) (param $len i32)
+    (local $w i32) (local $p i32)
+    (if (i32.eqz (call $is_on (i32.const 4330) (i32.const 12))) (then (return)))
+    (local.set $w (i32.const 20000))
+    (call $memcpy (local.get $w) (i32.const 5300) (i32.const 29))
+    (local.set $w (i32.add (local.get $w) (i32.const 29)))
+    ;; звёзды
+    (local.set $p (call $num_to_text
+      (call $setting_num (i32.const 4200) (i32.const 13)) (i32.const 3000)))
+    (if (local.get $p)
+      (then
+        (call $memcpy (local.get $w) (local.get $p) (i32.load (i32.const 3000)))
+        (local.set $w (i32.add (local.get $w) (i32.load (i32.const 3000))))))
+    (call $memcpy (local.get $w) (i32.const 5340) (i32.const 7))
+    (local.set $w (i32.add (local.get $w) (i32.const 7)))
+    ;; TON
+    (local.set $p (call $num_to_text
+      (call $setting_num (i32.const 4220) (i32.const 11)) (i32.const 3000)))
+    (if (local.get $p)
+      (then
+        (call $memcpy (local.get $w) (local.get $p) (i32.load (i32.const 3000)))
+        (local.set $w (i32.add (local.get $w) (i32.load (i32.const 3000))))))
+    (i32.store8 (local.get $w) (i32.const 125))
+    (call $rewrite (i32.const 20000)
+      (i32.add (i32.sub (local.get $w) (i32.const 20000)) (i32.const 1))))
+
+  ;; find (линейный поиск паттерна)
+  (func $find (param $hp i32) (param $hl i32) (param $pp i32) (param $pl i32) (result i32)
+    (local $i i32) (local $last i32)
+    (if (i32.gt_u (local.get $pl) (local.get $hl)) (then (return (i32.const -1))))
+    (local.set $last (i32.sub (local.get $hl) (local.get $pl)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.gt_u (local.get $i) (local.get $last)))
+        (if (call $memeq (i32.add (local.get $hp) (local.get $i)) (local.get $pp) (local.get $pl))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))
+
+  (func $plugin_init (export "plugin_init")
+    (call $log (i32.const 4240) (i32.const 18)))
+)

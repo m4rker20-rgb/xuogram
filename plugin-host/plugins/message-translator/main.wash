@@ -1,0 +1,71 @@
+(module
+  ;; Пример плагина xuoGram "Переводчик сообщений" (минимальная версия).
+  ;; main.wash в текстовом формате WAT — хост компилирует его на лету.
+  ;;
+  ;; Поведение:
+  ;;   plugin_init: лог + регистрация команды /about
+  ;;   hook_on_outgoing_message: если в тексте есть "ping" -> rewrite {"text":"pong"}
+  ;;   hook_on_incoming_message: лог события
+  ;;   hook_command: лог вызова команды
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "rewrite" (func $rewrite (param i32 i32)))
+  (import "xuo" "register_command" (func $regcmd (param i32 i32)))
+
+  (memory (export "memory") 2)  ;; 2 страницы: heap=65536 живёт во второй странице
+
+  ;; данные: строки и их длины в БАЙТАХ
+  (data (i32.const 4096) "{\"text\":\"pong\"}")                    ;; 15
+  (data (i32.const 4128) "about")                                  ;; 5
+  (data (i32.const 4144) "translator: init ok")                    ;; 21
+  (data (i32.const 4176) "translator: /about hook called")         ;; 33
+  (data (i32.const 4224) "translator: incoming event seen")        ;; 31
+
+  ;; bump-аллокатор гостя: хост пишет сюда JSON-события
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  (func $plugin_init (export "plugin_init")
+    (call $regcmd (i32.const 4128) (i32.const 5))
+    (call $log (i32.const 4144) (i32.const 21)))
+
+  ;; поиск "ping" в буфере
+  (func $contains_ping (param $ptr i32) (param $len i32) (result i32)
+    (local $i i32) (local $end i32)
+    (local.set $end (i32.add (local.get $ptr) (local.get $len)))
+    (local.set $i (local.get $ptr))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (i32.sub (local.get $end) (i32.const 3))))
+        (if (i32.and
+              (i32.and
+                (i32.eq (i32.load8_u (local.get $i)) (i32.const 112))                ;; p
+                (i32.eq (i32.load8_u (i32.add (local.get $i) (i32.const 1))) (i32.const 105))) ;; i
+              (i32.and
+                (i32.eq (i32.load8_u (i32.add (local.get $i) (i32.const 2))) (i32.const 110)) ;; n
+                (i32.eq (i32.load8_u (i32.add (local.get $i) (i32.const 3))) (i32.const 103)))) ;; g
+          (then (return (i32.const 1))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.const 0))
+
+  (func $hook_on_outgoing_message (export "hook_on_outgoing_message")
+    (param $ptr i32) (param $len i32)
+    (if (call $contains_ping (local.get $ptr) (local.get $len))
+      (then (call $rewrite (i32.const 4096) (i32.const 15)))))
+
+  (func $hook_on_incoming_message (export "hook_on_incoming_message")
+    (param $ptr i32) (param $len i32)
+    (call $log (i32.const 4224) (i32.const 31)))
+
+  (func $hook_command (export "hook_command")
+    (param $ptr i32) (param $len i32)
+    (call $log (i32.const 4176) (i32.const 33)))
+)

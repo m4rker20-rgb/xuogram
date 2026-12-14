@@ -1,0 +1,25 @@
+id = "message-translator"
+author = "xuoGram"
+name = "Переводчик сообщений"
+version = "1.2.0"
+icon = "🌐"
+
+platforms = ["android", "windows", "linux"]
+
+[permissions]
+read_messages = true
+network = true
+send_messages = false
+modify_messages = true
+
+[targets.android]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "on_incoming_message", "add_chat_action"]
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]
+
+[targets.linux]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]

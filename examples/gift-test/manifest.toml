@@ -1,0 +1,83 @@
+id = "gift-test"
+author = "xuoGram"
+name = "Gift Test"
+version = "1.3.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Локальные подарки без оплаты: команда .gift <звёзды> [подпись], подарки из профиля и покупка NFT с ресейла (за звёзды или TON) проходят как настоящие — карточка в диалоге, тост, переход в чат, «Подробнее». Ведёт виртуальный баланс звёзд и TON, списывает с него цену и показывает его в «Звёздах Telegram». Пример: .gift 50 С днём рождения!"
+
+platforms = ["windows"]
+
+[permissions]
+read_messages = true
+send_messages = true
+modify_messages = true
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Подарки"
+
+[[settings.item]]
+type = "switch"
+id = "enabled"
+title = "Включить команду .gift"
+default = true
+
+[[settings.item]]
+type = "text"
+id = "default_caption"
+title = "Подпись к подарку"
+default = ""
+
+[[settings.item]]
+type = "switch"
+id = "local_profile"
+title = "Подарки из профиля — локально (без звёзд)"
+default = true
+
+[[settings.item]]
+type = "switch"
+id = "local_resale"
+title = "Покупка NFT с ресейла — локально (без звёзд и TON)"
+default = true
+
+[[settings.item]]
+type = "divider"
+
+[[settings.item]]
+type = "header"
+title = "Виртуальный баланс"
+
+[[settings.item]]
+type = "number"
+id = "balance_stars"
+title = "Баланс звёзд"
+default = 1000
+min = 0
+
+[[settings.item]]
+type = "number"
+id = "balance_ton"
+title = "Баланс TON (грам)"
+default = 0
+min = 0
+
+[[settings.item]]
+type = "switch"
+id = "deduct_balance"
+title = "Списывать виртуальный баланс"
+default = true
+
+[[settings.item]]
+type = "switch"
+id = "show_balance"
+title = "Показывать виртуальный баланс в «Звёздах Telegram»"
+default = true
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "gift.send", "balance.get"]

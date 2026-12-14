@@ -1,0 +1,64 @@
+id = "ui-play"
+author = "xuoGram"
+name = "UI Play"
+version = "1.0.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Демонстрация UI-DOM: плагин находит виджет по имени (окно/класс) и правит его — стиль (styleSheet), позицию, видимость. node = objectName или className виджета (по умолчанию MainWindow — главное окно); x/y = сдвиг (0 = не трогать); style_sheet = CSS-подобный стиль Qt; hide_ui = скрыть виджет. Правки переapply-ятся автоматически, пока плагин включён."
+
+platforms = ["windows"]
+
+[permissions]
+ui_read = true
+ui_write = true
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Цель"
+
+[[settings.item]]
+type = "text"
+id = "node"
+title = "Виджет (objectName или класс)"
+default = "MainWindow"
+
+[[settings.item]]
+type = "switch"
+id = "hide_ui"
+title = "Скрыть виджет"
+default = false
+
+[[settings.item]]
+type = "divider"
+
+[[settings.item]]
+type = "header"
+title = "Правки"
+
+[[settings.item]]
+type = "number"
+id = "move_x"
+title = "Сдвиг X (0 = не трогать)"
+default = 0
+min = 0
+
+[[settings.item]]
+type = "number"
+id = "move_y"
+title = "Сдвиг Y (0 = не трогать)"
+default = 0
+min = 0
+
+[[settings.item]]
+type = "text"
+id = "style_sheet"
+title = "styleSheet (Qt CSS)"
+default = ""
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["ui.ready", "ui.changed"]

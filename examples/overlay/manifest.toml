@@ -1,0 +1,71 @@
+id = "overlay"
+author = "xuoGram"
+name = "Overlay"
+version = "1.0.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Плавающий оверлей поверх всех панелей ТГ (внутри приложения): скруглённая плашка с blur-подложкой, перетаскивается мышью. Настройки: текст, размер, скругление, blur, показать/скрыть. Показывается после старта и при любом изменении настроек."
+
+platforms = ["windows"]
+
+[permissions]
+ui_read = true
+ui_write = true
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Оверлей"
+
+[[settings.item]]
+type = "switch"
+id = "show"
+title = "Показывать оверлей"
+default = true
+
+[[settings.item]]
+type = "text"
+id = "text"
+title = "Текст на плашке"
+default = "xuoGram"
+
+[[settings.item]]
+type = "divider"
+
+[[settings.item]]
+type = "header"
+title = "Вид"
+
+[[settings.item]]
+type = "number"
+id = "width"
+title = "Ширина (px)"
+default = 240
+min = 60
+
+[[settings.item]]
+type = "number"
+id = "height"
+title = "Высота (px)"
+default = 140
+min = 40
+
+[[settings.item]]
+type = "number"
+id = "radius"
+title = "Скругление (px)"
+default = 16
+min = 0
+
+[[settings.item]]
+type = "switch"
+id = "blur"
+title = "Blur-подложка"
+default = true
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["ui.ready", "ui.changed"]

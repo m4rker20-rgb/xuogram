@@ -1,0 +1,19 @@
+# xuoGram plugin router — пути и состояние плагинов (вкл/выкл).
+# Генерируется plugin-host, ручные правки будут перезаписаны.
+
+[[plugin]]
+id = "message-translator"
+path = "message-translator"
+enabled = true
+version = "1.2.0"
+hooks = [
+    "on_outgoing_message",
+    "register_command",
+]
+
+[[plugin]]
+id = "gift-test"
+path = "gift-test"
+enabled = true
+version = "1.0.0"
+hooks = ["on_outgoing_message"]

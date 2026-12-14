@@ -1,0 +1,37 @@
+id = "gift-test"
+author = "xuoGram"
+name = "Gift Test"
+version = "1.0.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Команда .gift <id> отправляет визуальный подарок из каталога звёзд получателю текущего чата через штатный checkout. id — номер подарка (например 1 — базовый подарок)."
+
+platforms = ["windows"]
+
+[permissions]
+read_messages = true
+send_messages = true
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Подарки"
+
+[[settings.item]]
+type = "switch"
+id = "enabled"
+title = "Включить команду .gift"
+default = true
+
+[[settings.item]]
+type = "text"
+id = "default_caption"
+title = "Подпись к подарку"
+default = ""
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message"]

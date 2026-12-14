@@ -1,0 +1,71 @@
+id = "settings-demo"
+author = "xuoGram"
+name = "Settings Demo"
+version = "1.0.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Демонстрация декларативных настроек: switch, text, number, select, slider. Команда .cfg в чате возвращает значение поля «Префикс» из настроек."
+
+platforms = ["windows"]
+
+[permissions]
+read_messages = true
+modify_messages = true
+
+# ---------------------------------------------------------------- настройки
+# Схема декларативная: UI строит ХОСТ в стандартном виде настроек Telegram.
+# Значения хранятся в песочнице плагина (settings.toml).
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Основные параметры"
+
+[[settings.item]]
+type = "switch"
+id = "logs_enabled"
+title = "Логировать значения"
+default = true
+
+[[settings.item]]
+type = "text"
+id = "prefix"
+title = "Префикс ответа (.cfg)"
+default = "Ответ из настроек"
+
+[[settings.item]]
+type = "divider"
+
+[[settings.item]]
+type = "header"
+title = "Дополнительно"
+
+[[settings.item]]
+type = "number"
+id = "delay_ms"
+title = "Задержка, мс"
+default = 100
+min = 0
+max = 5000
+
+[[settings.item]]
+type = "select"
+id = "mode"
+title = "Режим работы"
+default = 0
+options = ["Обычный", "Тихий", "Отладка"]
+
+[[settings.item]]
+type = "slider"
+id = "volume"
+title = "Громкость"
+default = 50
+min = 0
+max = 100
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message"]

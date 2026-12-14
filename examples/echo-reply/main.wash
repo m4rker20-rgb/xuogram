@@ -1,0 +1,305 @@
+(module
+  ;; xuoGram Echo Reply — тест хуков волны 1 + влияние настроек.
+  ;;
+  ;; plugin_init: лог значения enabled (чтобы в логах boot'а было видно).
+  ;;
+  ;; hook_on_outgoing_message:
+  ;;   текст ровно ".echo ..." — rewrite на "<prefix> <текст>".
+  ;;   prefix из настройки prefix; если enabled=false — rewrite НЕТ
+  ;;   (настройка реально отключает плагин); case_mode: 1=ВЕРХНИЙ,
+  ;;   2=нижний, 0=как есть. Иначе rewrite нет.
+  ;;
+  ;; hook_on_message_edit:
+  ;;   новый текст ровно ".edit ..." — rewrite на "<prefix> [edited] <текст>".
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "rewrite" (func $rewrite (param i32 i32)))
+  (import "xuo" "setting_get" (func $setting_get (param i32 i32 i32) (result i32)))
+
+  (memory (export "memory") 2)
+
+  ;; ---------------------------------------------------------------- data
+  ;; 3000: ячейка len для setting_get
+  ;; 4096: паттерн "text":" (8 байт)
+  (data (i32.const 4096) "\22text\22:\22")
+  ;; 4104: ".echo" (5 байт), 4109: пробел
+  (data (i32.const 4104) ".echo ")
+  ;; 4112: ".edit" (5 байт)
+  (data (i32.const 4112) ".edit ")
+  ;; 4120: ключи настроек
+  (data (i32.const 4120) "prefix")       ;; 6
+  (data (i32.const 4130) "enabled")      ;; 7
+  (data (i32.const 4140) "case_mode")    ;; 9
+  ;; 4160: "[edited] " (9 байт)
+  (data (i32.const 4160) "[edited] ")
+  ;; 4180: ".photo " (7 байт), 4188: ".file " (6 байт), 4200: ".video " (7)
+  (data (i32.const 4180) ".photo ")
+  (data (i32.const 4188) ".file ")
+  (data (i32.const 4200) ".video ")
+  ;; 4240: init-сообщение
+  (data (i32.const 4240) "echo-reply: init ok")  ;; 19
+  ;; 4700: дефолтный префикс "Echo:" (кавычки не нужны, 5 байт по 4701)
+  (data (i32.const 4700) "\22Echo:\22")
+  ;; 4800: media-JSON шаблоны
+  ;; 4800: {"media":{"kind":"   (19 байт)
+  (data (i32.const 4800) "\7b\22media\22:\7b\22kind\22:\22")
+  ;; 4820: ","payload":"  (13 байт: закрыть kind-строку, запятая, ключ)
+  (data (i32.const 4820) "\22\2c\22payload\22:\22")
+  ;; 4840: photo
+  (data (i32.const 4840) "photo")
+  ;; 4850: file
+  (data (i32.const 4850) "file")
+  ;; 4860: video
+  (data (i32.const 4860) "video")
+  ;; 4880: "}}    (4 байта: закрыть payload-строку и оба объекта)
+  (data (i32.const 4880) "\22\7d\7d")
+  ;; 4720: JSON media-photo: {"media":{"kind":"photo","payload":""
+  ;; Собирается в буфере 4400 через build_media.
+  ;; 3108: len собранного ответа; 3112: флаг «это media-rewrite»
+  ;; 4400..65535: рабочая область (сборка ответа)
+  ;; 65536+: bump-heap (события/значения от хоста)
+
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  (func $memeq (param $a i32) (param $b i32) (param $n i32) (result i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cmp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (if (i32.ne (i32.load8_u (i32.add (local.get $a) (local.get $k)))
+                    (i32.load8_u (i32.add (local.get $b) (local.get $k))))
+          (then (return (i32.const 0))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cmp)))
+    (i32.const 1))
+
+  ;; поиск паттерна pp[pl] в hp[hl]; offset или -1
+  (func $find (param $hp i32) (param $hl i32) (param $pp i32) (param $pl i32) (result i32)
+    (local $i i32) (local $last i32)
+    (if (i32.gt_u (local.get $pl) (local.get $hl)) (then (return (i32.const -1))))
+    (local.set $last (i32.sub (local.get $hl) (local.get $pl)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.gt_u (local.get $i) (local.get $last)))
+        (if (call $memeq (i32.add (local.get $hp) (local.get $i)) (local.get $pp) (local.get $pl))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))
+
+  ;; настройка по ключу -> (ptr или 0); len в ячейке 3000
+  (func $get_set (param $ka i32) (param $kl i32) (result i32)
+    (call $setting_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+
+  ;; enabled == true? (JSON "true": первый байт 't')
+  (func $is_enabled (result i32)
+    (local $p i32)
+    (local.set $p (call $get_set (i32.const 4130) (i32.const 7)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 1))))  ;; нет ключа = вкл
+    (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)))       ;; 't'
+
+  ;; prefix: ptr или 0; len в 3000. JSON-кавычки срезаются:
+  ;; возвращает (ptr+1, len-2) через выходные ячейки 3100 (ptr), 3104 (len)
+  (func $prefix_plain (result i32)
+    (local $p i32) (local $l i32)
+    (local.set $p (call $get_set (i32.const 4120) (i32.const 6)))
+    (if (i32.eqz (local.get $p)) (then
+      ;; дефолт на случай пустой схемы: "Echo:" по 4700
+      (i32.store (i32.const 3100) (i32.const 4701))
+      (i32.store (i32.const 3104) (i32.const 5))
+      (return (i32.const 4701))))
+    (local.set $l (i32.load (i32.const 3000)))
+    ;; строка в кавычках: "..."
+    (if (i32.lt_u (local.get $l) (i32.const 2)) (then
+      (i32.store (i32.const 3100) (local.get $p))
+      (i32.store (i32.const 3104) (local.get $l))
+      (return (local.get $p))))
+    (i32.store (i32.const 3100) (i32.add (local.get $p) (i32.const 1)))
+    (i32.store (i32.const 3104) (i32.sub (local.get $l) (i32.const 2)))
+    (i32.load (i32.const 3100)))
+
+  ;; регистр-преобразование тела в буфере: mode из настройки
+  ;; (1=верхний: a-z -> A-Z; 2=нижний: A-Z -> a-z; 0=как есть)
+  (func $apply_case (param $start i32) (param $len i32)
+    (local $mode i32) (local $k i32) (local $c i32) (local $p i32)
+    (local.set $mode (call $get_set (i32.const 4140) (i32.const 9)))
+    (if (i32.eqz (local.get $mode)) (then (return)))           ;; нет ключа = как есть
+    (local.set $mode (i32.load8_u (local.get $mode)))
+    (if (i32.eq (local.get $mode) (i32.const 48)) (then (return)))  ;; 0 = как есть
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $tr
+        (br_if $done (i32.ge_u (local.get $k) (local.get $len)))
+        (local.set $p (i32.add (local.get $start) (local.get $k)))
+        (local.set $c (i32.load8_u (local.get $p)))
+        ;; ВЕРХНИЙ: только ASCII a-z -> A-Z
+        (if (i32.and (i32.eq (local.get $mode) (i32.const 49))
+                     (i32.and (i32.ge_u (local.get $c) (i32.const 97))
+                              (i32.le_u (local.get $c) (i32.const 122))))
+          (then (i32.store8 (local.get $p) (i32.sub (local.get $c) (i32.const 32)))))
+        ;; нижний: только ASCII A-Z -> a-z
+        (if (i32.and (i32.eq (local.get $mode) (i32.const 50))
+                     (i32.and (i32.ge_u (local.get $c) (i32.const 65))
+                              (i32.le_u (local.get $c) (i32.const 90))))
+          (then (i32.store8 (local.get $p) (i32.add (local.get $c) (i32.const 32)))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $tr))))
+
+  ;; сборка ответа "<prefix> [edited ]<body>" в буфере 4400:
+  ;; 1) prefix (3100/3104), 2) пробел, 3) если edited: "[edited] ", 4) тело.
+  ;; body: (bstart, blen). Ответ в 4400, len в ячейке 3108 (НЕ 4100 —
+  ;; 4100..4103 пересекались с паттерном "text":" на 4096..4103!); возврат 4400.
+  (func $build_reply (param $bstart i32) (param $blen i32) (param $edited i32) (result i32)
+    (local $w i32) (local $pptr i32) (local $plen i32)
+    (drop (call $prefix_plain))
+    (local.set $pptr (i32.load (i32.const 3100)))
+    (local.set $plen (i32.load (i32.const 3104)))
+    (local.set $w (i32.const 4400))
+    ;; prefix
+    (call $memcpy (local.get $w) (local.get $pptr) (local.get $plen))
+    (local.set $w (i32.add (local.get $w) (local.get $plen)))
+    ;; пробел
+    (i32.store8 (local.get $w) (i32.const 32))
+    (local.set $w (i32.add (local.get $w) (i32.const 1)))
+    ;; [edited] при edit-хуке
+    (if (local.get $edited)
+      (then
+        (call $memcpy (local.get $w) (i32.const 4160) (i32.const 9))
+        (local.set $w (i32.add (local.get $w) (i32.const 9)))))
+    ;; тело + регистр
+    (call $memcpy (local.get $w) (local.get $bstart) (local.get $blen))
+    (call $apply_case (local.get $w) (local.get $blen))
+    (local.set $w (i32.add (local.get $w) (local.get $blen)))
+    (i32.store (i32.const 3108) (i32.sub (local.get $w) (i32.const 4400)))
+    (i32.const 4400))
+
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $k))
+                    (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; общий хук: ".echo "/" .edit "; edited=0/1; body начинается после маркера
+  ;; до закрывающей кавычки значения text.
+  ;; Возврат: 1 если rewrite вызван.
+  (func $handle (param $ptr i32) (param $len i32) (param $marker i32) (param $mlen i32) (param $edited i32) (result i32)
+    (local $idx i32) (local $t0 i32) (local $tend i32) (local $blen i32) (local $rp i32)
+    ;; включён ли плагин (настройка): если НЕТ — выходим
+    (if (i32.eqz (call $is_enabled)) (then (return (i32.const 0))))
+    ;; ищем "text":"
+    (local.set $idx (call $find (local.get $ptr) (local.get $len)
+                                (i32.const 4096) (i32.const 8)))
+    (if (i32.lt_s (local.get $idx) (i32.const 0)) (then (return (i32.const 0))))
+    (local.set $t0 (i32.add (i32.add (local.get $ptr) (local.get $idx)) (i32.const 8)))
+    ;; текст начинается с маркера? если НЕТ — выходим
+    (if (i32.eqz (call $memeq (local.get $t0) (local.get $marker) (local.get $mlen)))
+      (then (return (i32.const 0))))
+    ;; конец тела: закрывающая кавычка после t0+mlen
+    (local.set $tend (i32.add (i32.add (local.get $t0) (local.get $mlen)) (i32.const 0)))
+    (block $found
+      (loop $scan
+        (br_if $found
+          (i32.eq (i32.load8_u (local.get $tend)) (i32.const 34)))
+        (local.set $tend (i32.add (local.get $tend) (i32.const 1)))
+        (br $scan)))
+    (local.set $blen (i32.sub (local.get $tend) (i32.add (local.get $t0) (local.get $mlen))))
+    ;; собрать и переписать
+    (local.set $rp (call $build_reply
+      (i32.add (local.get $t0) (local.get $mlen)) (local.get $blen) (local.get $edited)))
+    (call $rewrite (local.get $rp) (i32.load (i32.const 3108)))
+    (i32.const 1))
+
+  (func $plugin_init (export "plugin_init")
+    (local $p i32)
+    (call $log (i32.const 4240) (i32.const 19))
+    (local.set $p (call $get_set (i32.const 4120) (i32.const 6)))
+    (if (local.get $p)
+      (then (call $log (local.get $p) (i32.load (i32.const 3000))))))
+
+  ;; media-rewrite: {"text":"<caption>","media":{"kind":"<kind>",
+  ;;   "payload":"<body>"}}  -> хост сгенерирует PNG/файл и отправит.
+  ;; kind: "photo" | "file" | "video" (видео-заглушка).
+  ;; body: (bstart,blen). Результат в 4400, len в 3108.
+  (func $build_media (param $bstart i32) (param $blen i32) (param $kind i32) (param $klen i32) (result i32)
+    (local $w i32)
+    (local.set $w (i32.const 4400))
+    ;; {"media":{"kind":"  (ровно 18 байтов)
+    (call $memcpy (local.get $w) (i32.const 4800) (i32.const 18))
+    (local.set $w (i32.add (local.get $w) (i32.const 18)))
+    ;; kind
+    (call $memcpy (local.get $w) (local.get $kind) (local.get $klen))
+    (local.set $w (i32.add (local.get $w) (local.get $klen)))
+    ;; ","payload":"  (13 байтов: кавычка kind + запятая + ключ)
+    (call $memcpy (local.get $w) (i32.const 4820) (i32.const 13))
+    (local.set $w (i32.add (local.get $w) (i32.const 13)))
+    ;; body (payload)
+    (call $memcpy (local.get $w) (local.get $bstart) (local.get $blen))
+    (local.set $w (i32.add (local.get $w) (local.get $blen)))
+    ;; "}}  (3 байта: закрыть payload-строку и оба объекта)
+    (call $memcpy (local.get $w) (i32.const 4880) (i32.const 3))
+    (local.set $w (i32.add (local.get $w) (i32.const 3)))
+    (i32.store (i32.const 3108) (i32.sub (local.get $w) (i32.const 4400)))
+    (i32.store (i32.const 3112) (i32.const 1))
+    (i32.const 4400))
+
+  ;; медиа-команды (.photo/.file/.video): отдельный вход handle_media
+  (func $handle_media (param $ptr i32) (param $len i32) (param $marker i32) (param $mlen i32) (param $kind i32) (param $klen i32) (result i32)
+    (local $idx i32) (local $t0 i32) (local $tend i32) (local $blen i32) (local $rp i32)
+    (if (i32.eqz (call $is_enabled)) (then (return (i32.const 0))))
+    (local.set $idx (call $find (local.get $ptr) (local.get $len)
+                                (i32.const 4096) (i32.const 8)))
+    (if (i32.lt_s (local.get $idx) (i32.const 0)) (then (return (i32.const 0))))
+    (local.set $t0 (i32.add (i32.add (local.get $ptr) (local.get $idx)) (i32.const 8)))
+    (if (i32.eqz (call $memeq (local.get $t0) (local.get $marker) (local.get $mlen)))
+      (then (return (i32.const 0))))
+    ;; конец тела: закрывающая кавычка
+    (local.set $tend (i32.add (local.get $t0) (local.get $mlen)))
+    (block $found
+      (loop $scan
+        (br_if $found
+          (i32.eq (i32.load8_u (local.get $tend)) (i32.const 34)))
+        (local.set $tend (i32.add (local.get $tend) (i32.const 1)))
+        (br $scan)))
+    (local.set $blen (i32.sub (local.get $tend) (i32.add (local.get $t0) (local.get $mlen))))
+    (local.set $rp (call $build_media
+      (i32.add (local.get $t0) (local.get $mlen)) (local.get $blen)
+      (local.get $kind) (local.get $klen)))
+    (call $rewrite (local.get $rp) (i32.load (i32.const 3108)))
+    (i32.const 1))
+
+  (func $hook_on_outgoing_message (export "hook_on_outgoing_message") (param $ptr i32) (param $len i32)
+    (local $hit i32)
+    ;; порядок: .echo -> .photo -> .file -> .video
+    (if (call $handle (local.get $ptr) (local.get $len)
+                      (i32.const 4104) (i32.const 6) (i32.const 0))
+      (then (return)))
+    (if (call $handle_media (local.get $ptr) (local.get $len)
+                            (i32.const 4180) (i32.const 7) (i32.const 4840) (i32.const 5))
+      (then (return)))
+    (if (call $handle_media (local.get $ptr) (local.get $len)
+                            (i32.const 4188) (i32.const 6) (i32.const 4850) (i32.const 4))
+      (then (return)))
+    (drop (call $handle_media (local.get $ptr) (local.get $len)
+                              (i32.const 4200) (i32.const 7) (i32.const 4860) (i32.const 5))))
+
+  (func $hook_on_message_edit (export "hook_on_message_edit") (param $ptr i32) (param $len i32)
+    (drop (call $handle (local.get $ptr) (local.get $len)
+                        (i32.const 4112) (i32.const 6) (i32.const 1))))
+)

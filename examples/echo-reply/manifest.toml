@@ -1,0 +1,44 @@
+id = "echo-reply"
+author = "xuoGram"
+name = "Echo Reply"
+version = "1.0.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "Тест хуков: команда .echo <текст> возвращает текст с префиксом из настроек; правка сообщения (.edit <текст>) проверяет on_message_edit. Настройки реально влияют на поведение."
+
+platforms = ["windows"]
+
+[permissions]
+read_messages = true
+modify_messages = true
+
+[settings]
+
+[[settings.item]]
+type = "header"
+title = "Echo"
+
+[[settings.item]]
+type = "switch"
+id = "enabled"
+title = "Включить эхо-ответ"
+default = true
+
+[[settings.item]]
+type = "text"
+id = "prefix"
+title = "Префикс эха"
+default = "Echo:"
+
+[[settings.item]]
+type = "select"
+id = "case_mode"
+title = "Регистр текста"
+default = 0
+options = ["Как есть", "ВЕРХНИЙ", "нижний"]
+
+[[settings.item]]
+type = "divider"
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "on_message_edit"]

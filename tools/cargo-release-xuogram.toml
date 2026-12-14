@@ -1,0 +1,13 @@
+# Профиль сборки статической либы tdesktop_rust (хост плагинов вшит).
+# Использование (см. docs): cargo rustc --config <этот файл> ...
+[profile.release]
+opt-level = 'z'
+lto = 'thin'
+codegen-units = 1
+panic = 'unwind'
+
+[profile.release.package.tlottie]
+opt-level = 3
+
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

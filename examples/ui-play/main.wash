@@ -1,0 +1,194 @@
+(module
+  ;; xuoGram UI Play — демонстрация UI-DOM (хуки ui.ready / ui.changed).
+  ;;
+  ;; На каждый хук: читает настройки, ищет узел (xuo.ui_find по снимку
+  ;; дерева в payload), собирает node-строку и props-JSON (отдельные
+  ;; буферы, без составных конвертов) и зовёт xuo.ui_set:
+  ;;   node  = "MainWindow" (объект без кавычек)
+  ;;   props = {"visible":false,"x":200,"style_sheet":"..."}
+  ;; Сами правки копит хост и после хука отдаёт клиенту как
+  ;; {"ui_edits":[...]} — клиент применит их к реальным виджетам.
+  ;;
+  ;; Настройки: node (JSON-строка), hide_ui (switch), move_x/move_y
+  ;; (number, 0 = не трогать), style_sheet (JSON-строка, вставляется
+  ;; как есть — экранирование не нужно).
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "setting_get" (func $setting_get (param i32 i32 i32) (result i32)))
+  (import "xuo" "setting_num" (func $setting_num (param i32 i32) (result f64)))
+  (import "xuo" "num_to_text" (func $num_to_text (param f64 i32) (result i32)))
+  (import "xuo" "ui_find" (func $ui_find (param i32 i32 i32) (result i32)))
+  (import "xuo" "ui_set" (func $ui_set (param i32 i32 i32 i32) (result i32)))
+
+  (memory (export "memory") 2)
+
+  ;; ---------------------------------------------------------------- data
+  ;; 3000: len-ячейка setting_get; 3100: ptr; 3104: len (наши выходы)
+  (data (i32.const 4096) "node")         ;; 4
+  (data (i32.const 4106) "hide_ui")      ;; 7
+  (data (i32.const 4118) "move_x")       ;; 6
+  (data (i32.const 4130) "move_y")       ;; 6
+  (data (i32.const 4142) "style_sheet")  ;; 11
+
+  (data (i32.const 4200) "ui-play: init ok")  ;; 17
+
+  ;; шаблоны props
+  ;; 4320: "visible":false   (15)
+  (data (i32.const 4320) "\22visible\22:false")
+  ;; 4340: "x":   (4)
+  (data (i32.const 4340) "\22x\22:")
+  ;; 4350: "y":   (4)
+  (data (i32.const 4350) "\22y\22:")
+  ;; 4360: "style_sheet":   (14)
+  (data (i32.const 4360) "\22style_sheet\22:")
+  ;; 4390: ,   (1) — вне диапазонов шаблонов (4320..4374)
+  (data (i32.const 4390) "\2c")
+  ;; 4380: }   (1)
+  (data (i32.const 4380) "\7d")
+
+  ;; 65536+: bump-heap (события/значения/сборка JSON)
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8
+          (i32.add (local.get $dst) (local.get $k))
+          (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; настройка-строка: ptr или 0; len в 3000
+  (func $get_str (param $ka i32) (param $kl i32) (result i32)
+    (call $setting_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+
+  ;; hide_ui == true? (JSON "true": первый байт 't')
+  (func $hide_on (result i32)
+    (local $p i32)
+    (local.set $p (call $get_str (i32.const 4106) (i32.const 7)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 0))))
+    (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)))  ;; 't'
+
+  ;; число-настройка > 0?
+  (func $num_pos (param $ka i32) (param $kl i32) (result i32)
+    (f64.gt (call $setting_num (local.get $ka) (local.get $kl))
+            (f64.const 0)))
+
+  ;; -------------------------------------------------------------- hooks
+
+  (func $plugin_init (export "plugin_init")
+    (call $log (i32.const 4200) (i32.const 17)))
+
+  ;; payload: {"hook":...,"tree":{...}}; правки — через xuo.ui_set,
+  ;; хост после хука отдаёт их как {"ui_edits":[...]}.
+  (func $hook_ui.ready (export "hook_ui.ready") (param $ptr i32) (param $len i32)
+    (call $do_ui))
+
+  (func $hook_ui.changed (export "hook_ui.changed") (param $ptr i32) (param $len i32)
+    (call $do_ui))
+
+  ;; Основная логика: найти узел и записать props.
+  (func $do_ui
+    (local $nodelen i32) (local $found i32)
+    (local $nodebuf i32) (local $props i32) (local $o i32)
+    (local $v i32) (local $vl i32) (local $any i32)
+    ;; Сброс bump-heap: буферы между dispatch не нужны (payload плагин
+    ;; не читает из guest-памяти), а без сброса heap переполняется.
+    (global.set $heap (i32.const 65536))
+    ;; 1) node из настроек: JSON-строка в буфер без кавычек.
+    (local.set $nodebuf (call $xuo_alloc (i32.const 512)))
+    (local.set $v (call $get_str (i32.const 4096) (i32.const 4)))
+    (local.set $vl (i32.load (i32.const 3000)))
+    ;; срезаем кавычки: v+1..v+vl-1 (если vl >= 4 и есть кавычки);
+    ;; иначе — пустой node, выходим.
+    (if (i32.lt_u (local.get $vl) (i32.const 4))
+      (then (return)))
+    (local.set $vl (i32.sub (local.get $vl) (i32.const 2)))
+    (call $memcpy
+      (local.get $nodebuf)
+      (i32.add (local.get $v) (i32.const 1))
+      (local.get $vl))
+    (local.set $nodelen (local.get $vl))
+    (if (i32.eqz (local.get $nodelen)) (then (return)))
+    ;; 2) есть ли такой узел в снимке? нет — ничего не делаем
+    (local.set $found
+      (call $ui_find (local.get $nodebuf) (local.get $nodelen) (i32.const 0)))
+    (if (i32.eqz (local.get $found)) (then (return)))
+    ;; 3) сборка props в буфер: { ... } — открывающая '{' всегда.
+    (local.set $props (call $xuo_alloc (i32.const 2048)))
+    (local.set $o (local.get $props))
+    (i32.store8 (local.get $o) (i32.const 123))  ;; '{'
+    (local.set $o (i32.add (local.get $o) (i32.const 1)))
+    ;; hide_ui -> "visible":false
+    (if (call $hide_on) (then
+      (call $memcpy (local.get $o) (i32.const 4320) (i32.const 15))
+      (local.set $o (i32.add (local.get $o) (i32.const 15)))
+      (local.set $any (i32.const 1))))
+    ;; move_x -> ["x":N c запятой, если уже что-то написано]
+    (if (call $num_pos (i32.const 4118) (i32.const 6)) (then
+      (if (local.get $any) (then
+        (i32.store8 (local.get $o) (i32.const 44))  ;; ','
+        (local.set $o (i32.add (local.get $o) (i32.const 1)))))
+      (call $memcpy (local.get $o) (i32.const 4340) (i32.const 4))
+      (local.set $o (i32.add (local.get $o) (i32.const 4)))
+      (local.set $v
+        (call $num_to_text
+          (call $setting_num (i32.const 4118) (i32.const 6))
+          (i32.const 3104)))
+      (local.set $vl (i32.load (i32.const 3104)))
+      (call $memcpy (local.get $o) (local.get $v) (local.get $vl))
+      (local.set $o (i32.add (local.get $o) (local.get $vl)))
+      (local.set $any (i32.const 1))))
+    ;; move_y -> ["y":N c запятой при необходимости]
+    (if (call $num_pos (i32.const 4130) (i32.const 6)) (then
+      (if (local.get $any) (then
+        (i32.store8 (local.get $o) (i32.const 44))  ;; ','
+        (local.set $o (i32.add (local.get $o) (i32.const 1)))))
+      (call $memcpy (local.get $o) (i32.const 4350) (i32.const 4))
+      (local.set $o (i32.add (local.get $o) (i32.const 4)))
+      (local.set $v
+        (call $num_to_text
+          (call $setting_num (i32.const 4130) (i32.const 6))
+          (i32.const 3104)))
+      (local.set $vl (i32.load (i32.const 3104)))
+      (call $memcpy (local.get $o) (local.get $v) (local.get $vl))
+      (local.set $o (i32.add (local.get $o) (local.get $vl)))
+      (local.set $any (i32.const 1))))
+    ;; style_sheet -> ["style_sheet":<json-строка как есть> c запятой]
+    (local.set $v (call $get_str (i32.const 4142) (i32.const 11)))
+    (if (i32.gt_u (i32.load (i32.const 3000)) (i32.const 2)) (then
+      (if (local.get $any) (then
+        (i32.store8 (local.get $o) (i32.const 44))  ;; ','
+        (local.set $o (i32.add (local.get $o) (i32.const 1)))))
+      (call $memcpy (local.get $o) (i32.const 4360) (i32.const 14))
+      (local.set $o (i32.add (local.get $o) (i32.const 14)))
+      (local.set $vl (i32.load (i32.const 3000)))
+      (call $memcpy (local.get $o) (local.get $v) (local.get $vl))
+      (local.set $o (i32.add (local.get $o) (local.get $vl)))
+      (local.set $any (i32.const 1))))
+    ;; 4) пустой props — нет правки; иначе закрываем '}' и зовём ui_set
+    (if (local.get $any)
+      (then
+        (i32.store8 (local.get $o) (i32.const 125))  ;; '}'
+        (drop
+          (call $ui_set
+            (local.get $nodebuf)
+            (local.get $nodelen)
+            (local.get $props)
+            ;; props-длина: o - props + 1 (закрывающий '}')
+            (i32.add (i32.sub (local.get $o) (local.get $props)) (i32.const 1))))))
+)
+)

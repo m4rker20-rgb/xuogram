@@ -1,0 +1,356 @@
+(module
+  ;; xuoGram Calculator — плагин-калькулятор.
+  ;; main.wash в текстовом формате WAT — хост компилирует его на лету.
+  ;;
+  ;; Поведение:
+  ;;   plugin_init: регистрация команды "calc" + лог "calculator: init ok"
+  ;;   hook_on_outgoing_message: в JSON-событии ищем паттерн "text":",
+  ;;     извлекаем значение до закрывающей кавычки; если текст начинается
+  ;;     с ".calc" — вычисляем выражение ПОСЛЕ ".calc" (лево-ассоциативно,
+  ;;     f64, операции + - * /) и вызываем xuo.rewrite с JSON:
+  ;;       {"text":"Ответ: <число>"}
+  ;;     Деление на ноль -> {"text":"Ответ: деление на ноль"}.
+  ;;     Не-.calc текст -> без rewrite.
+  ;;
+  ;; Формат числа: целое — без точки; дробное — целая часть + '.' +
+  ;; до 6 знаков с обрезкой конечных нулей; поддержка отрицательных.
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "rewrite" (func $rewrite (param i32 i32)))
+  (import "xuo" "register_command" (func $regcmd (param i32 i32)))
+
+  (memory (export "memory") 2)  ;; 2 страницы: heap=65536 живёт со второй страницы
+
+  ;; ---------------------------------------------------------------- data
+  ;; 4096: JSON-паттерн "text":" (8 байт)
+  (data (i32.const 4096) "\22text\22:\22")
+  ;; 4104: ".calc" (5 байт)
+  (data (i32.const 4104) ".calc")
+  ;; 4112: "calc" — имя команды (4 байта)
+  (data (i32.const 4112) "calc")
+  ;; 4120: "calculator: init ok" (19 байт)
+  (data (i32.const 4120) "calculator: init ok")
+  ;; 4144: "Ответ: " UTF-8 (12 байт: D0 9E D1 82 D0 B2 D0 B5 D1 82 3A 20)
+  (data (i32.const 4144) "\d0\9e\d1\82\d0\b2\d0\b5\d1\82: ")
+  ;; 4160: "деление на ноль" UTF-8 (28 байт)
+  (data (i32.const 4160) "\d0\b4\d0\b5\d0\bb\d0\b5\d0\bd\d0\b8\d0\b5 \d0\bd\d0\b0 \d0\bd\d0\be\d0\bb\d1\8c")
+  ;; 4224: rewrite JSON-префикс {"text":" (9 байт)
+  (data (i32.const 4224) "\7b\22text\22:\22")
+  ;; 4236: suffix "} (2 байта)
+  (data (i32.const 4236) "\22\7d")
+  ;; 4400..4406: временный буфер дробных цифр (до 6)
+  ;; 8192..8300: буфер сборки JSON для rewrite
+  ;; 65536+: bump-heap (события от хоста)
+
+  ;; bump-аллокатор гостя: хост пишет сюда JSON-события
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  (func $plugin_init (export "plugin_init")
+    (call $regcmd (i32.const 4112) (i32.const 4))
+    (call $log (i32.const 4120) (i32.const 19)))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  ;; копирование n байт src -> dst
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $k))
+                    (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; сравнение n байт: 1 если равны, 0 если нет
+  (func $memeq (param $a i32) (param $b i32) (param $n i32) (result i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cmp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (if (i32.ne (i32.load8_u (i32.add (local.get $a) (local.get $k)))
+                    (i32.load8_u (i32.add (local.get $b) (local.get $k))))
+          (then (return (i32.const 0))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cmp)))
+    (i32.const 1))
+
+  ;; линейный поиск паттерна pp[pl] в буфере hp[hl]; offset от hp или -1
+  (func $find (param $hp i32) (param $hl i32) (param $pp i32) (param $pl i32) (result i32)
+    (local $i i32) (local $last i32)
+    (if (i32.gt_u (local.get $pl) (local.get $hl)) (then (return (i32.const -1))))
+    (local.set $last (i32.sub (local.get $hl) (local.get $pl)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.gt_u (local.get $i) (local.get $last)))
+        (if (call $memeq (i32.add (local.get $hp) (local.get $i)) (local.get $pp) (local.get $pl))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))
+
+  ;; пропуск пробелов от pos до end
+  (func $skip_sp (param $pos i32) (param $end i32) (result i32)
+    (block $done
+      (loop $sp
+        (br_if $done (i32.ge_u (local.get $pos) (local.get $end)))
+        (br_if $done (i32.ne (i32.load8_u (local.get $pos)) (i32.const 32)))
+        (local.set $pos (i32.add (local.get $pos) (i32.const 1)))
+        (br $sp)))
+    (local.get $pos))
+
+  ;; оператор + - * / ? (43 45 42 47)
+  (func $is_op (param $c i32) (result i32)
+    (if (i32.eq (local.get $c) (i32.const 43)) (then (return (i32.const 1))))
+    (if (i32.eq (local.get $c) (i32.const 45)) (then (return (i32.const 1))))
+    (if (i32.eq (local.get $c) (i32.const 42)) (then (return (i32.const 1))))
+    (if (i32.eq (local.get $c) (i32.const 47)) (then (return (i32.const 1))))
+    (i32.const 0))
+
+  ;; применение оператора; деление на ноль -> NaN (флаг для вызова)
+  (func $apply_op (param $acc f64) (param $op i32) (param $num f64) (result f64)
+    (if (i32.eq (local.get $op) (i32.const 43))
+      (then (return (f64.add (local.get $acc) (local.get $num)))))
+    (if (i32.eq (local.get $op) (i32.const 45))
+      (then (return (f64.sub (local.get $acc) (local.get $num)))))
+    (if (i32.eq (local.get $op) (i32.const 42))
+      (then (return (f64.mul (local.get $acc) (local.get $num)))))
+    ;; '/'
+    (if (f64.eq (local.get $num) (f64.const 0))
+      (then (return (f64.const nan))))
+    (f64.div (local.get $acc) (local.get $num)))
+
+  ;; ------------------------------------------------------------ парсер
+
+  ;; парс числа (без знака внутри: унарный +/- съедается отдельно):
+  ;;   digits ['.' digits]; позиция двигается, иначе newpos == pos (ошибка)
+  ;; multi-value результат (f64, i32): на стеке сверху — newpos (i32),
+  ;; ниже — значение (f64). Читка со стека: сначала local.set $pos,
+  ;; потом local.set $res.
+  (func $parse_num (param $pos i32) (param $end i32) (result f64 i32)
+    (local $v f64) (local $neg i32) (local $c i32) (local $scale f64)
+    ;; унарный '-' или '+'
+    (if (i32.lt_u (local.get $pos) (local.get $end))
+      (then
+        (local.set $c (i32.load8_u (local.get $pos)))
+        (if (i32.eq (local.get $c) (i32.const 45))
+          (then
+            (local.set $neg (i32.const 1))
+            (local.set $pos (i32.add (local.get $pos) (i32.const 1))))
+          (else
+            (if (i32.eq (local.get $c) (i32.const 43))
+              (then (local.set $pos (i32.add (local.get $pos) (i32.const 1)))))))))
+    ;; целая часть
+    (block $int_done
+      (loop $int
+        (br_if $int_done (i32.ge_u (local.get $pos) (local.get $end)))
+        (local.set $c (i32.load8_u (local.get $pos)))
+        (br_if $int_done (i32.lt_u (local.get $c) (i32.const 48)))
+        (br_if $int_done (i32.gt_u (local.get $c) (i32.const 57)))
+        (local.set $v
+          (f64.add (f64.mul (local.get $v) (f64.const 10))
+                   (f64.convert_i32_u (i32.sub (local.get $c) (i32.const 48)))))
+        (local.set $pos (i32.add (local.get $pos) (i32.const 1)))
+        (br $int)))
+    ;; дробная часть
+    (if (i32.and
+          (i32.lt_u (local.get $pos) (local.get $end))
+          (i32.eq (i32.load8_u (local.get $pos)) (i32.const 46)))
+      (then
+        (local.set $pos (i32.add (local.get $pos) (i32.const 1)))
+        (local.set $scale (f64.const 0.1))
+        (block $frac_done
+          (loop $frac
+            (br_if $frac_done (i32.ge_u (local.get $pos) (local.get $end)))
+            (local.set $c (i32.load8_u (local.get $pos)))
+            (br_if $frac_done (i32.lt_u (local.get $c) (i32.const 48)))
+            (br_if $frac_done (i32.gt_u (local.get $c) (i32.const 57)))
+            (local.set $v
+              (f64.add (local.get $v)
+                       (f64.mul (f64.convert_i32_u (i32.sub (local.get $c) (i32.const 48)))
+                                (local.get $scale))))
+            (local.set $scale (f64.mul (local.get $scale) (f64.const 0.1)))
+            (local.set $pos (i32.add (local.get $pos) (i32.const 1)))
+            (br $frac)))))
+    ;; применить унарный минус
+    (if (i32.eq (local.get $neg) (i32.const 1))
+      (then (local.set $v (f64.neg (local.get $v)))))
+    (local.get $v)
+    (local.get $pos))
+
+  ;; ------------------------------------------------------------ формат
+
+  ;; запись десятичных цифр n (n >= 0) в p, возвращает количество цифр
+  (func $write_int (param $p i32) (param $n i64) (result i32)
+    (local $cnt i32) (local $tmp i64) (local $i i32)
+    ;; считаем цифры
+    (local.set $tmp (local.get $n))
+    (local.set $cnt (i32.const 1))
+    (block $done
+      (loop $count
+        (br_if $done (i64.lt_u (local.get $tmp) (i64.const 10)))
+        (local.set $tmp (i64.div_u (local.get $tmp) (i64.const 10)))
+        (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))
+        (br $count)))
+    ;; пишем с конца
+    (local.set $i (local.get $cnt))
+    (block $done
+      (loop $write
+        (br_if $done (i32.le_s (local.get $i) (i32.const 0)))
+        (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+        (i32.store8 (i32.add (local.get $p) (local.get $i))
+                    (i32.wrap_i64 (i64.add (i64.rem_u (local.get $n) (i64.const 10)) (i64.const 48))))
+        (local.set $n (i64.div_u (local.get $n) (i64.const 10)))
+        (br $write)))
+    (local.get $cnt))
+
+  ;; формат числа в out (ASCII): знак минус при отрицательном, целая часть,
+  ;; дробная — до 6 знаков с обрезкой конечных нулей; возвращает длину
+  (func $format_num (param $v f64) (param $out i32) (result i32)
+    (local $i i32) (local $n i64) (local $frac f64) (local $d i64)
+    (local $k i32) (local $cnt i32)
+    (local.set $i (local.get $out))
+    ;; знак
+    (if (f64.lt (local.get $v) (f64.const 0))
+      (then
+        (i32.store8 (local.get $i) (i32.const 45))   ;; '-'
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (local.set $v (f64.neg (local.get $v)))))
+    ;; целая часть
+    (local.set $n (i64.trunc_f64_u (local.get $v)))
+    (local.set $i (i32.add (local.get $i) (call $write_int (local.get $i) (local.get $n))))
+    ;; дробная часть
+    (local.set $frac (f64.sub (local.get $v) (f64.convert_i64_u (local.get $n))))
+    (if (f64.gt (local.get $frac) (f64.const 0))
+      (then
+        ;; до 6 цифр в буфер 4400
+        (local.set $k (i32.const 0))
+        (block $gen_done
+          (loop $gen
+            (br_if $gen_done (i32.ge_u (local.get $k) (i32.const 6)))
+            (local.set $frac (f64.mul (local.get $frac) (f64.const 10)))
+            (local.set $d (i64.trunc_f64_u (local.get $frac)))
+            ;; страховка от округления frac*10 до 10.0
+            (if (i64.ge_u (local.get $d) (i64.const 10))
+              (then (local.set $d (i64.const 9))))
+            (local.set $frac (f64.sub (local.get $frac) (f64.convert_i64_u (local.get $d))))
+            (i32.store8 (i32.add (i32.const 4400) (local.get $k))
+                        (i32.add (i32.wrap_i64 (local.get $d)) (i32.const 48)))
+            (local.set $k (i32.add (local.get $k) (i32.const 1)))
+            (br $gen)))
+        ;; обрезка конечных нулей
+        (local.set $cnt (local.get $k))
+        (block $trim_done
+          (loop $trim
+            (br_if $trim_done (i32.le_s (local.get $cnt) (i32.const 0)))
+            (br_if $trim_done
+              (i32.ne
+                (i32.load8_u (i32.add (i32.const 4400) (i32.sub (local.get $cnt) (i32.const 1))))
+                (i32.const 48)))
+            (local.set $cnt (i32.sub (local.get $cnt) (i32.const 1)))
+            (br $trim)))
+        ;; если остались значащие цифры — '.' + цифры
+        (if (i32.gt_u (local.get $cnt) (i32.const 0))
+          (then
+            (i32.store8 (local.get $i) (i32.const 46))   ;; '.'
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (local.set $k (i32.const 0))
+            (block $cp_done
+              (loop $cp
+                (br_if $cp_done (i32.ge_u (local.get $k) (local.get $cnt)))
+                (i32.store8 (local.get $i) (i32.load8_u (i32.add (i32.const 4400) (local.get $k))))
+                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                (br $cp)))))))
+    (i32.sub (local.get $i) (local.get $out)))
+
+  ;; ------------------------------------------------------------ хук
+
+  (func $hook_on_outgoing_message (export "hook_on_outgoing_message")
+    (param $ptr i32) (param $len i32)
+    (local $end i32) (local $pat i32) (local $t i32) (local $q i32)
+    (local $pos i32) (local $p0 i32) (local $op i32)
+    (local $acc f64) (local $num f64) (local $divzero i32) (local $i i32)
+
+    (local.set $end (i32.add (local.get $ptr) (local.get $len)))
+
+    ;; 1) найти паттерн "text":"
+    (local.set $pat (call $find (local.get $ptr) (local.get $len) (i32.const 4096) (i32.const 8)))
+    (if (i32.lt_s (local.get $pat) (i32.const 0)) (then (return)))
+    (local.set $t (i32.add (i32.add (local.get $ptr) (local.get $pat)) (i32.const 8)))
+
+    ;; 2) закрывающая кавычка значения text
+    (local.set $q (local.get $t))
+    (block $q_done
+      (loop $q_scan
+        (br_if $q_done (i32.ge_u (local.get $q) (local.get $end)))
+        (br_if $q_done (i32.eq (i32.load8_u (local.get $q)) (i32.const 34)))
+        (local.set $q (i32.add (local.get $q) (i32.const 1)))
+        (br $q_scan)))
+    (if (i32.ge_u (local.get $q) (local.get $end)) (then (return)))
+
+    ;; 3) текст должен начинаться с ".calc"
+    (if (i32.lt_u (i32.sub (local.get $q) (local.get $t)) (i32.const 5)) (then (return)))
+    (if (i32.eqz (call $memeq (local.get $t) (i32.const 4104) (i32.const 5)))
+      (then (return)))
+
+    ;; 4) парс выражения после ".calc": число (op число)*
+    (local.set $pos (call $skip_sp (i32.add (local.get $t) (i32.const 5)) (local.get $end)))
+    (local.set $p0 (local.get $pos))
+    (call $parse_num (local.get $pos) (local.get $end))
+    (local.set $pos)
+    (local.set $acc)
+    (if (i32.eq (local.get $pos) (local.get $p0)) (then (return)))
+
+    (local.set $divzero (i32.const 0))
+    (block $calc_done
+      (loop $ops
+        ;; оператор
+        (local.set $pos (call $skip_sp (local.get $pos) (local.get $end)))
+        (br_if $calc_done (i32.ge_u (local.get $pos) (local.get $end)))
+        (local.set $op (i32.load8_u (local.get $pos)))
+        (br_if $calc_done (i32.eqz (call $is_op (local.get $op))))
+        (local.set $pos (i32.add (local.get $pos) (i32.const 1)))
+        ;; правый операнд
+        (local.set $pos (call $skip_sp (local.get $pos) (local.get $end)))
+        (local.set $p0 (local.get $pos))
+        (call $parse_num (local.get $pos) (local.get $end))
+        (local.set $pos)
+        (local.set $num)
+        (if (i32.eq (local.get $pos) (local.get $p0)) (then (return)))
+        ;; применить
+        (local.set $acc (call $apply_op (local.get $acc) (local.get $op) (local.get $num)))
+        (if (f64.ne (local.get $acc) (local.get $acc))
+          (then
+            (local.set $divzero (i32.const 1))
+            (br $calc_done)))
+        (br $ops)))
+
+    ;; 5) собрать JSON {"text":"Ответ: ..."} в буфер 8192
+    (local.set $i (i32.const 8192))
+    (call $memcpy (local.get $i) (i32.const 4224) (i32.const 9))    ;; {"text":"
+    (local.set $i (i32.add (local.get $i) (i32.const 9)))
+    (call $memcpy (local.get $i) (i32.const 4144) (i32.const 12))   ;; "Ответ: "
+    (local.set $i (i32.add (local.get $i) (i32.const 12)))
+    (if (local.get $divzero)
+      (then
+        (call $memcpy (local.get $i) (i32.const 4160) (i32.const 28)) ;; деление на ноль
+        (local.set $i (i32.add (local.get $i) (i32.const 28))))
+      (else
+        (local.set $i
+          (i32.add (local.get $i) (call $format_num (local.get $acc) (local.get $i))))))
+    (call $memcpy (local.get $i) (i32.const 4236) (i32.const 2))    ;; "}
+    (local.set $i (i32.add (local.get $i) (i32.const 2)))
+    (call $rewrite (i32.const 8192) (i32.sub (local.get $i) (i32.const 8192))))
+)

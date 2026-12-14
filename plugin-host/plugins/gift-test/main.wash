@@ -1,0 +1,177 @@
+(module
+  ;; xuoGram Gift Test — отправка визуального подарка.
+  ;;
+  ;; hook_on_outgoing_message:
+  ;;   текст ".gift <id> [подпись...]" — rewrite:
+  ;;   {"media":{"kind":"gift","payload":"<id>","caption":"..."}}
+  ;;   Хост открывает штатный checkout подарка (оплата звёздами).
+  ;;   enabled=false — команда молчит (настройка реально влияет).
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "rewrite" (func $rewrite (param i32 i32)))
+  (import "xuo" "setting_get" (func $setting_get (param i32 i32 i32) (result i32)))
+
+  (memory (export "memory") 2)
+
+  ;; ---------------------------------------------------------------- data
+  ;; 3000: ячейка len для setting_get
+  ;; 4096: паттерн "text":" (8 байт)
+  (data (i32.const 4096) "\22text\22:\22")
+  ;; 4104: ".gift " (6 байт)
+  (data (i32.const 4104) ".gift ")
+  ;; 4120: ключ enabled (7 байт)
+  (data (i32.const 4120) "enabled")
+  ;; 4130: ключ default_caption (15 байт)
+  (data (i32.const 4130) "default_caption")
+  ;; 4240: init
+  (data (i32.const 4240) "gift-test: init ok")  ;; 18
+  ;; 4800: media-JSON шаблоны (как в echo-reply)
+  ;; 4800: {"media":{"kind":"   (18 байт)
+  (data (i32.const 4800) "\7b\22media\22:\7b\22kind\22:\22")
+  ;; 4820: ","caption":"  (13 байт: закрыть kind, ключ caption)
+  (data (i32.const 4820) "\22\2c\22caption\22:\22")
+  ;; 4840: gift (kind)
+  (data (i32.const 4840) "gift")
+  ;; 4860: ,"payload":"  (13 байт: закрыть caption, ключ payload)
+  (data (i32.const 4860) "\22\2c\22payload\22:\22")
+  ;; 4880: "}}   (3 байта)
+  (data (i32.const 4880) "\22\7d\7d")
+
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  (func $memeq (param $a i32) (param $b i32) (param $n i32) (result i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cmp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (if (i32.ne (i32.load8_u (i32.add (local.get $a) (local.get $k)))
+                    (i32.load8_u (i32.add (local.get $b) (local.get $k))))
+          (then (return (i32.const 0))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cmp)))
+    (i32.const 1))
+
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8 (i32.add (local.get $dst) (local.get $k))
+                    (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; настройка по ключу -> (ptr или 0); len в 3000
+  (func $get_set (param $ka i32) (param $kl i32) (result i32)
+    (call $setting_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+
+  ;; enabled == true? (JSON "true": первый байт 't'; нет ключа = вкл)
+  (func $is_enabled (result i32)
+    (local $p i32)
+    (local.set $p (call $get_set (i32.const 4120) (i32.const 7)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 1))))
+    (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)))
+
+  ;; ------------------------------------------------------------ сборка
+  ;; {"media":{"kind":"gift","caption":"<cap>","payload":"<id>"}}
+  ;; cap: (cptr, clen) — JSON-строка default_caption или пусто; id: (iptr, ilen)
+  ;; Результат в 4400, len в 3108.
+  (func $build_gift (param $iptr i32) (param $ilen i32) (param $cptr i32) (param $clen i32) (result i32)
+    (local $w i32)
+    (local.set $w (i32.const 4400))
+    ;; {"media":{"kind":"  (18)
+    (call $memcpy (local.get $w) (i32.const 4800) (i32.const 18))
+    (local.set $w (i32.add (local.get $w) (i32.const 18)))
+    ;; gift (4)
+    (call $memcpy (local.get $w) (i32.const 4840) (i32.const 4))
+    (local.set $w (i32.add (local.get $w) (i32.const 4)))
+    ;; ","caption":"  (13)
+    (call $memcpy (local.get $w) (i32.const 4820) (i32.const 13))
+    (local.set $w (i32.add (local.get $w) (i32.const 13)))
+    ;; caption (срезаем JSON-кавычки если есть)
+    (if (i32.ge_u (local.get $clen) (i32.const 2))
+      (then
+        (call $memcpy (local.get $w)
+          (i32.add (local.get $cptr) (i32.const 1))
+          (i32.sub (local.get $clen) (i32.const 2)))
+        (local.set $w (i32.add (local.get $w) (i32.sub (local.get $clen) (i32.const 2)))))
+      (else
+        (call $memcpy (local.get $w) (local.get $cptr) (local.get $clen))
+        (local.set $w (i32.add (local.get $w) (local.get $clen)))))
+    ;; ,"payload":"  (13)
+    (call $memcpy (local.get $w) (i32.const 4860) (i32.const 13))
+    (local.set $w (i32.add (local.get $w) (i32.const 13)))
+    ;; payload = id
+    (call $memcpy (local.get $w) (local.get $iptr) (local.get $ilen))
+    (local.set $w (i32.add (local.get $w) (local.get $ilen)))
+    ;; "}}  (3)
+    (call $memcpy (local.get $w) (i32.const 4880) (i32.const 3))
+    (local.set $w (i32.add (local.get $w) (i32.const 3)))
+    (i32.store (i32.const 3108) (i32.sub (local.get $w) (i32.const 4400)))
+    (i32.const 4400))
+
+  ;; ------------------------------------------------------------ хук
+  (func $hook_on_outgoing_message (export "hook_on_outgoing_message") (param $ptr i32) (param $len i32)
+    (local $idx i32) (local $t0 i32) (local $tend i32) (local $idlen i32)
+    (local $rp i32) (local $cap i32) (local $caplen i32) (local $k i32)
+    ;; включена ли команда
+    (if (i32.eqz (call $is_enabled)) (then (return)))
+    ;; ищем "text":"
+    (local.set $idx (call $find (local.get $ptr) (local.get $len)
+                                (i32.const 4096) (i32.const 8)))
+    (if (i32.lt_s (local.get $idx) (i32.const 0)) (then (return)))
+    (local.set $t0 (i32.add (i32.add (local.get $ptr) (local.get $idx)) (i32.const 8)))
+    ;; текст начинается с ".gift "?
+    (if (i32.eqz (call $memeq (local.get $t0) (i32.const 4104) (i32.const 6)))
+      (then (return)))
+    ;; id: до пробела или закрывающей кавычки
+    (local.set $k (i32.add (local.get $t0) (i32.const 6)))
+    (block $end
+      (loop $scan
+        (br_if $end (i32.eq (i32.load8_u (local.get $k)) (i32.const 34)))
+        (br_if $end (i32.eq (i32.load8_u (local.get $k)) (i32.const 32)))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $scan)))
+    (local.set $idlen (i32.sub (local.get $k) (i32.add (local.get $t0) (i32.const 6))))
+    (if (i32.eqz (local.get $idlen)) (then (return)))
+    ;; caption: default_caption из настроек (JSON-строка)
+    (local.set $cap (call $get_set (i32.const 4130) (i32.const 15)))
+    (if (local.get $cap)
+      (then (local.set $caplen (i32.load (i32.const 3000))))
+      (else (local.set $caplen (i32.const 0))))
+    ;; собрать rewrite
+    (local.set $rp (call $build_gift
+      (i32.add (local.get $t0) (i32.const 6)) (local.get $idlen)
+      (local.get $cap) (local.get $caplen)))
+    (call $rewrite (local.get $rp) (i32.load (i32.const 3108))))
+
+  ;; find (линейный поиск паттерна)
+  (func $find (param $hp i32) (param $hl i32) (param $pp i32) (param $pl i32) (result i32)
+    (local $i i32) (local $last i32)
+    (if (i32.gt_u (local.get $pl) (local.get $hl)) (then (return (i32.const -1))))
+    (local.set $last (i32.sub (local.get $hl) (local.get $pl)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.gt_u (local.get $i) (local.get $last)))
+        (if (call $memeq (i32.add (local.get $hp) (local.get $i)) (local.get $pp) (local.get $pl))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))
+
+  (func $plugin_init (export "plugin_init")
+    (call $log (i32.const 4240) (i32.const 18)))
+)

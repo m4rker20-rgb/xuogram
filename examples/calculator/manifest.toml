@@ -1,0 +1,30 @@
+id = "calculator"
+author = "@Coder_Minecraft"
+name = "Calculator"
+version = "1.0"
+icon = "TPNMXSGILH_by_stikeri_stikeri_bot/1"
+description = "При вводе комманды .calc в диалог выводит результат опирации"
+
+platforms = ["windows", "linux", "macos", "android"]
+
+[permissions]
+read_messages = true
+send_messages = true
+modify_messages = true
+network = false
+
+[targets.windows]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]
+
+[targets.linux]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]
+
+[targets.macos]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]
+
+[targets.android]
+entrypoint = "main.wash"
+hooks = ["on_outgoing_message", "register_command"]

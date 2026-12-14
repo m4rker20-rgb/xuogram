@@ -1,0 +1,176 @@
+(module
+  ;; xuoGram Overlay — плавающая плашка поверх панелей ТГ (UI-DOM).
+  ;;
+  ;; На каждый хук ui.ready/ui.changed:
+  ;;   show=true  -> xuo.ui_create("xuo-overlay-main", props):
+  ;;     {"x":60,"y":60,"w":W,"h":H,"radius":R,"blur":B,"text":T}
+  ;;     (клиент создаёт/обновляет скруглённую плашку с blur, drag мышью);
+  ;;   show=false -> xuo.ui_invoke("xuo-overlay-main", "hide").
+  ;;
+  ;; Настройки: show (switch), text (JSON-строка, вставляется как есть),
+  ;; width/height/radius (number, 0 -> дефолт на клиенте), blur (switch).
+
+  (import "xuo" "log" (func $log (param i32 i32)))
+  (import "xuo" "setting_get" (func $setting_get (param i32 i32 i32) (result i32)))
+  (import "xuo" "setting_num" (func $setting_num (param i32 i32) (result f64)))
+  (import "xuo" "num_to_text" (func $num_to_text (param f64 i32) (result i32)))
+  (import "xuo" "ui_create" (func $ui_create (param i32 i32 i32 i32) (result i32)))
+  (import "xuo" "ui_invoke" (func $ui_invoke (param i32 i32 i32 i32) (result i32)))
+
+  (memory (export "memory") 2)
+
+  ;; ---------------------------------------------------------------- data
+  ;; Точные длины (проверено), адреса без пересечений.
+  ;; 4096: ключи настроек
+  (data (i32.const 4096) "text")      ;; 4
+  (data (i32.const 4106) "width")     ;; 5
+  (data (i32.const 4120) "height")    ;; 6
+  (data (i32.const 4140) "radius")    ;; 6
+  (data (i32.const 4160) "blur")      ;; 4
+  (data (i32.const 4180) "show")      ;; 4
+
+  (data (i32.const 4200) "overlay: init ok")  ;; 16
+
+  ;; шаблоны props
+  (data (i32.const 4300) "\7b\22x\22:60\2c\22y\22:60\2c\22w\22:")  ;; 19
+  (data (i32.const 4320) "\2c\22h\22:")                            ;; 5
+  (data (i32.const 4330) "\2c\22radius\22:")                       ;; 10
+  (data (i32.const 4350) "\2c\22blur\22:true")                     ;; 12
+  (data (i32.const 4370) "\2c\22text\22:")                         ;; 8
+  (data (i32.const 4380) "\7d")                                    ;; 1
+
+  ;; node и действия
+  (data (i32.const 4400) "xuo-overlay-main")  ;; 16
+  (data (i32.const 4420) "hide")              ;; 4
+  ;; дефолтный текст (JSON-строка с кавычками)
+  (data (i32.const 4440) "\22xuoGram\22")     ;; 9
+
+  ;; 65536+: bump-heap (события/значения/сборка JSON)
+  (global $heap (mut i32) (i32.const 65536))
+  (func $xuo_alloc (export "xuo_alloc") (param $size i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap
+      (i32.and
+        (i32.add (global.get $heap) (i32.add (local.get $size) (i32.const 7)))
+        (i32.const -8)))
+    (local.get $ptr))
+
+  ;; ------------------------------------------------------------ утилиты
+
+  (func $memcpy (param $dst i32) (param $src i32) (param $n i32)
+    (local $k i32)
+    (local.set $k (i32.const 0))
+    (block $done
+      (loop $cp
+        (br_if $done (i32.ge_u (local.get $k) (local.get $n)))
+        (i32.store8
+          (i32.add (local.get $dst) (local.get $k))
+          (i32.load8_u (i32.add (local.get $src) (local.get $k))))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $cp))))
+
+  ;; настройка-строка: ptr или 0; len в 3000
+  (func $get_str (param $ka i32) (param $kl i32) (result i32)
+    (call $setting_get (local.get $ka) (local.get $kl) (i32.const 3000)))
+
+  ;; число-настройка с дефолтом (0/отсутствие -> default)
+  (func $num_def (param $ka i32) (param $kl i32) (param $def f64) (result f64)
+    (local $v f64)
+    (local.set $v (call $setting_num (local.get $ka) (local.get $kl)))
+    (if (f64.le (local.get $v) (f64.const 0))
+      (then (local.set $v (local.get $def))))
+    (local.get $v))
+
+  ;; переключатель == true? (JSON "true": первый байт 't'; нет ключа -> true)
+  (func $switch_on (param $ka i32) (param $kl i32) (result i32)
+    (local $p i32)
+    (local.set $p (call $get_str (local.get $ka) (local.get $kl)))
+    (if (i32.eqz (local.get $p)) (then (return (i32.const 1))))
+    (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)))  ;; 't'
+
+  ;; записать число в буфер (через num_to_text), вернуть новую длину
+  (func $put_num (param $o i32) (param $v f64) (result i32)
+    (local $p i32) (local $l i32)
+    (local.set $p (call $num_to_text (local.get $v) (i32.const 3104)))
+    (local.set $l (i32.load (i32.const 3104)))
+    (call $memcpy (local.get $o) (local.get $p) (local.get $l))
+    (i32.add (local.get $o) (local.get $l)))
+
+  ;; -------------------------------------------------------------- hooks
+
+  (func $plugin_init (export "plugin_init")
+    (call $log (i32.const 4200) (i32.const 16)))
+
+  (func $hook_ui.ready (export "hook_ui.ready") (param $ptr i32) (param $len i32)
+    (call $do_ui))
+
+  (func $hook_ui.changed (export "hook_ui.changed") (param $ptr i32) (param $len i32)
+    (call $do_ui))
+
+  ;; Основная логика: create (show=true) или hide (show=false).
+  (func $do_ui
+    (local $props i32) (local $o i32) (local $v i32) (local $vl i32)
+    ;; Сброс bump-heap: буферы между dispatch не нужны, а без сброса
+    ;; heap переполняется через несколько десятков вызовов (trap).
+    (global.set $heap (i32.const 65536))
+    ;; show=false -> спрятать оверлей и выйти
+    (if (i32.eqz (call $switch_on (i32.const 4180) (i32.const 4)))
+      (then
+        (drop
+          (call $ui_invoke
+            (i32.const 4400) (i32.const 16)
+            (i32.const 4420) (i32.const 4)))
+        (return)))
+    ;; 1) сборка props в буфер
+    (local.set $props (call $xuo_alloc (i32.const 2048)))
+    (local.set $o (local.get $props))
+    ;; {"x":60,"y":60,"w":
+    (call $memcpy (local.get $o) (i32.const 4300) (i32.const 19))
+    (local.set $o (i32.add (local.get $o) (i32.const 19)))
+    ;; width
+    (local.set $o
+      (call $put_num
+        (local.get $o)
+        (call $num_def (i32.const 4106) (i32.const 5) (f64.const 240))))
+    ;; ,"h":
+    (call $memcpy (local.get $o) (i32.const 4320) (i32.const 5))
+    (local.set $o (i32.add (local.get $o) (i32.const 5)))
+    ;; height
+    (local.set $o
+      (call $put_num
+        (local.get $o)
+        (call $num_def (i32.const 4120) (i32.const 6) (f64.const 140))))
+    ;; ,"radius":
+    (call $memcpy (local.get $o) (i32.const 4330) (i32.const 10))
+    (local.set $o (i32.add (local.get $o) (i32.const 10)))
+    ;; radius
+    (local.set $o
+      (call $put_num
+        (local.get $o)
+        (call $num_def (i32.const 4140) (i32.const 6) (f64.const 16))))
+    ;; ,"blur":true (если включен)
+    (if (call $switch_on (i32.const 4160) (i32.const 4))
+      (then
+        (call $memcpy (local.get $o) (i32.const 4350) (i32.const 12))
+        (local.set $o (i32.add (local.get $o) (i32.const 12)))))
+    ;; ,"text":<JSON-строка как есть> (или дефолт)
+    (local.set $v (call $get_str (i32.const 4096) (i32.const 4)))
+    (local.set $vl (i32.load (i32.const 3000)))
+    (if (i32.le_u (local.get $vl) (i32.const 2))
+      (then
+        (local.set $v (i32.const 4440))
+        (local.set $vl (i32.const 9))))
+    (call $memcpy (local.get $o) (i32.const 4370) (i32.const 8))
+    (local.set $o (i32.add (local.get $o) (i32.const 8)))
+    (call $memcpy (local.get $o) (local.get $v) (local.get $vl))
+    (local.set $o (i32.add (local.get $o) (local.get $vl)))
+    ;; '}'
+    (i32.store8 (local.get $o) (i32.const 125))
+    ;; 2) create -> клиент (node "xuo-overlay-main", props)
+    (drop
+      (call $ui_create
+        (i32.const 4400) (i32.const 16)
+        (local.get $props)
+        (i32.add (i32.sub (local.get $o) (local.get $props)) (i32.const 1)))))
+)

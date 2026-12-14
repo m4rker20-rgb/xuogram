@@ -1,0 +1,26 @@
+[package]
+name = "xuo-host"
+version = "0.1.0"
+edition.workspace = true
+description = "plugin-host xuoGram: wasmtime-рантайм, hooks, песочница, CLI"
+
+[[bin]]
+name = "plugin-host"
+path = "src/main.rs"
+
+# Временный ват-чекер: ./watcheck examples/<p>/main.wash — полная ошибка
+# компиляции wasmtime (для отладки WAT-плагинов). В релиз не влияет.
+[[bin]]
+name = "watcheck"
+path = "src/watcheck.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+moi.workspace = true
+manifest.workspace = true
+router.workspace = true
