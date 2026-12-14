@@ -265,15 +265,15 @@ Ask-хук возвращает JSON-конверт через `xuo.rewrite`; к
 ```mermaid
 flowchart LR
     subgraph GS["gift.send — перед отправкой подарка"]
-        gs1["{"action":"local"}<br/>локальная карточка без оплаты"]
-        gs2["{"action":"deny","message":"..."}<br/>отменить + тост"]
+        gs1["&#123;&quot;action&quot;:&quot;local&quot;&#125;<br/>локальная карточка без оплаты"]
+        gs2["&#123;&quot;action&quot;:&quot;deny&quot;,&quot;message&quot;:...&#125;<br/>отменить + тост"]
         gs3["нет ответа<br/>штатное поведение клиента"]
     end
     subgraph BG["balance.get — какой баланс показывать"]
-        bg1["{"action":"override",<br/>"stars":740,"ton":0.75}"]
+        bg1["&#123;&quot;action&quot;:&quot;override&quot;,<br/>&quot;stars&quot;:740,&quot;ton&quot;:0.75&#125;"]
     end
     subgraph PS["payments.send — перед оплатой"]
-        ps1["{"action":"deny","message":"..."}"]
+        ps1["&#123;&quot;action&quot;:&quot;deny&quot;,&quot;message&quot;:...&#125;"]
     end
 ```
 
@@ -329,4 +329,6 @@ calc|cfg|echo|gift|ui          тестовые прогоны соответс�
 
 ## Лицензия
 
-Форк Telegram Desktop — GPL-3.0, унаследовано.
+Исходный код xuoGram (мост клиента, хост плагинов, zig-guard, примеры плагинов) —
+**Apache License 2.0**. Форк Telegram Desktop как основа приложения остаётся под
+GPL-3.0 (унаследовано); наш добавленный код распространяется по Apache-2.0.
