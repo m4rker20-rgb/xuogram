@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust:
+    name: Rust host (check + tests)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo check
+        working-directory: plugin-host
+        run: cargo check --workspace
+      - name: cargo test
+        working-directory: plugin-host
+        run: cargo test -p xuo-host --verbose
+
+  zig:
+    name: zig-guard tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: master
+      - name: zig build test
+        working-directory: zig-guard
+        run: zig build test

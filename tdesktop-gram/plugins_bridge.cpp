@@ -39,6 +39,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QCoreApplication>
 #include <QtCore/QBuffer>
 #include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMutex>
+#include <QtCore/QTimer>
 #include <cmath>
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
@@ -543,24 +547,32 @@ QByteArray DispatchRawEvent(
 	EnsureShutdownGuard();
 	const auto hookUtf = hook.toUtf8();
 	const auto payload = payloadJson.toUtf8();
-	constexpr auto kInitialDispatchBuffer = unsigned(16 * 1024);
+	constexpr auto kInitialDispatchBuffer = unsigned(64 * 1024);
+	// Переиспользуемый буфер потока: не аллоцируем 16/64 КБ на каждый
+	// dispatch (снимок дерева UI-DOM ~15 КБ — 64 КБ хватает с первого раза).
+	static thread_local QByteArray reusable;
+	if (reusable.size() < int(kInitialDispatchBuffer)) {
+		reusable.resize(kInitialDispatchBuffer);
+	}
 	for (auto size = kInitialDispatchBuffer;
 		size <= kMaxListBuffer;
 		size *= 4) {
-		auto buffer = QByteArray(size, Qt::Uninitialized);
+		if (unsigned(reusable.size()) < size) {
+			reusable.resize(int(size));
+		}
 		auto length = std::uint32_t(0);
 		const auto rc = xuo_dispatch_event(
 			reinterpret_cast<const std::uint8_t*>(hookUtf.constData()),
 			std::uint32_t(hookUtf.size()),
 			reinterpret_cast<const std::uint8_t*>(payload.constData()),
 			std::uint32_t(payload.size()),
-			reinterpret_cast<std::uint8_t*>(buffer.data()),
+			reinterpret_cast<std::uint8_t*>(reusable.data()),
 			size,
 			&length);
 		if (rc == 1 && length <= size) {
-			buffer.resize(length);
+			auto result = QByteArray(reusable.constData(), int(length));
 			LogDeniedIfNeeded();
-			return buffer;
+			return result;
 		} else if (rc == -2 && length > size) {
 			continue; // буфер мал — мост вернул требуемый размер
 		}
@@ -921,7 +933,18 @@ bool SetSettingValue(
 		RefreshShownBalance();
 		// Настройка могла изменить UI-правки плагина (UI-DOM): повторный
 		// снимок дерева и применение обновлённых правок без перезапуска.
-		Gram::DispatchUiHook(u"ui.changed"_q);
+		// Debounce 150 мс: при перетаскивании слайдера/быстром вводе не
+		// диспэтчим полный снимок дерева (15+ КБ) на каждое нажатие.
+		static QTimer *uiChangedTimer = nullptr;
+		if (!uiChangedTimer) {
+			uiChangedTimer = new QTimer(QCoreApplication::instance());
+			uiChangedTimer->setSingleShot(true);
+			uiChangedTimer->setInterval(150);
+			QObject::connect(uiChangedTimer, &QTimer::timeout, [] {
+				Gram::DispatchUiHook(u"ui.changed"_q);
+			});
+		}
+		uiChangedTimer->start();
 	}
 	return (rc == 0);
 #else // Q_OS_WIN
@@ -931,16 +954,41 @@ bool SetSettingValue(
 
 void LogLine(const QString &line) {
 #if defined Q_OS_WIN
-	const auto dir = PluginsPath();
-	QDir().mkpath(dir);
-	QFile file(dir + u"/xuogram.log"_q);
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-		return;
+	// Буферизованный логгер: файл держим открытым (раньше открывался и
+	// закрывался на каждый вызов — горячий путь!). Ротация при >4 МБ.
+	static QMutex mutex;
+	static QFile file;
+	static QElapsedTimer flushTimer;
+	static int linesSinceFlush = 0;
+	QMutexLocker lock(&mutex);
+	const auto path = PluginsPath() + u"/xuogram.log"_q;
+	if (file.fileName() != path) {
+		QDir().mkpath(PluginsPath());
+		if (file.isOpen()) {
+			file.close();
+		}
+		if (QFile::exists(path) && QFileInfo(path).size() > 4 * 1024 * 1024) {
+			QFile::remove(path + u".old"_q);
+			QFile::rename(path, path + u".old"_q);
+		}
+		file.setFileName(path);
+		if (!file.open(
+				QIODevice::WriteOnly
+				| QIODevice::Append
+				| QIODevice::Text)) {
+			return;
+		}
+		flushTimer.start();
 	}
 	const auto stamped
 		= QDateTime::currentDateTime().toString(u"[hh:mm:ss] "_q) + line;
 	file.write(stamped.toUtf8());
 	file.write("\n");
+	if (++linesSinceFlush >= 16 || flushTimer.elapsed() > 500) {
+		file.flush();
+		linesSinceFlush = 0;
+		flushTimer.restart();
+	}
 #endif // Q_OS_WIN
 }
 

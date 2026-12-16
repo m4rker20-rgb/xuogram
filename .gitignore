@@ -1,0 +1,17 @@
+# Build artifacts and local state (не коммитим)
+target/
+zig-out/
+.zig-cache/
+zig-guard/.zig-cache/
+*.moi
+*.zip
+*.pdb
+*.exe
+*.log
+*.log.old
+xuogram-tree.json
+.module-cache/
+.mimosa/
+tmp*/
+plugins/
+tdata/

@@ -39,15 +39,39 @@ constexpr auto kSnapshotMaxNodes = 3000;
 constexpr auto kReapplyIntervalMs = 2000;
 
 // Одна правка: свойства + закэшированная цель (QPointer обнулится сам,
-// если виджет уничтожен — тогда ищем заново).
+// если виджет уничтожен — тогда ищем заново) + владелец (id плагина)
+// и исходные свойства виджета до правки (для отката при выключении).
 struct UiEdit {
 	QJsonObject props;
 	QPointer<QWidget> target;
+	QString owner;
+	QJsonObject original;
 };
 
 QMap<QString, UiEdit> &UiEdits() {
 	static QMap<QString, UiEdit> edits;
 	return edits;
+}
+
+// Снимок исходных свойств виджета до правки плагина (для отката).
+QJsonObject CaptureOriginal(QWidget *widget) {
+	auto original = QJsonObject();
+	if (!widget) {
+		return original;
+	}
+	original.insert(u"visible"_q, !widget->isHidden());
+	original.insert(u"enabled"_q, widget->isEnabled());
+	original.insert(u"x"_q, widget->x());
+	original.insert(u"y"_q, widget->y());
+	original.insert(u"width"_q, widget->width());
+	original.insert(u"height"_q, widget->height());
+	original.insert(u"tooltip"_q, widget->toolTip());
+	original.insert(u"style_sheet"_q, widget->styleSheet());
+	const auto text = widget->property("text");
+	if (text.isValid()) {
+		original.insert(u"text"_q, text.toString());
+	}
+	return original;
 }
 
 // Обойти виджет и его детей, строя JSON-узел снимка.
@@ -270,10 +294,9 @@ void DispatchUiHook(const QString &hook) {
 	LogLine(u"UI-DOM hook=%1: ответ=%2"_q
 		.arg(hook)
 		.arg(raw.left(60)));
-	const auto edits = QJsonDocument::fromJson(raw)
-		.object()
-		.value(u"ui_edits"_q)
-		.toArray();
+	const auto doc = QJsonDocument::fromJson(raw).object();
+	const auto pluginId = doc.value(u"plugin"_q).toString();
+	const auto edits = doc.value(u"ui_edits"_q).toArray();
 	auto applied = 0;
 	for (const auto editValue : edits) {
 		const auto edit = editValue.toObject();
@@ -286,7 +309,7 @@ void DispatchUiHook(const QString &hook) {
 		// мышью (gram/ui_overlay.cpp).
 		const auto create = edit.value(u"create"_q).toObject();
 		if (!create.isEmpty()) {
-			Gram::Ui::ShowOverlay(node, create);
+			Gram::Ui::ShowOverlay(node, create, pluginId);
 			++applied;
 			continue;
 		}
@@ -317,7 +340,23 @@ void DispatchUiHook(const QString &hook) {
 		}
 		const auto props = edit.value(u"set"_q).toObject();
 		if (!props.isEmpty()) {
-			UiEdits().insert(node, UiEdit{ props, widget });
+			auto &map = UiEdits();
+			const auto it = map.find(node);
+			if (it == map.end()) {
+				// Первая правка узла: запоминаем исходные свойства.
+				map.insert(node, UiEdit{
+					props,
+					widget,
+					pluginId,
+					CaptureOriginal(widget),
+				});
+			} else {
+				it->props = props;
+				it->target = widget;
+				if (!pluginId.isEmpty()) {
+					it->owner = pluginId;
+				}
+			}
 			ApplyProps(widget, props);
 			++applied;
 		}
@@ -332,8 +371,22 @@ void DispatchUiHook(const QString &hook) {
 #endif // Q_OS_WIN
 }
 
-void ClearUiEdits() {
-	UiEdits().clear();
+void ClearUiEdits(const QString &pluginId) {
+	auto &map = UiEdits();
+	if (map.isEmpty()) {
+		return;
+	}
+	for (auto it = map.begin(); it != map.end(); ) {
+		if (!pluginId.isEmpty() && it.value().owner != pluginId) {
+			++it;
+			continue;
+		}
+		// Откат: возвращаем виджету исходные свойства до правки плагина.
+		if (auto widget = it.value().target) {
+			ApplyProps(widget, it.value().original);
+		}
+		it = map.erase(it);
+	}
 }
 
 } // namespace Gram

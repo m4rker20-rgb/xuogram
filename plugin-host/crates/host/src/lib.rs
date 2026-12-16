@@ -36,6 +36,12 @@ use wasmtime_wasi::FsPerms;
 pub mod guard;
 pub mod settings_store;
 
+/// Топливо (fuel) на один вызов плагина: plugin_init или хук. Зацикленный
+/// плагин трапится с «all fuel consumed» вместо зависания UI-потока
+/// клиента (dispatch синхронный). 20M хватает с большим запасом обычным
+/// хукам (разбор JSON + настройки), бесконечный цикл выдыхает за миллисекунды.
+const CALL_FUEL: u64 = 20_000_000;
+
 // ---------------------------------------------------------------- events
 
 /// Событие, которое хост отправляет плагину.
@@ -189,6 +195,8 @@ impl LoadedPlugin {
             .instance
             .get_typed_func::<(), ()>(&mut self.store, "plugin_init")
         {
+            // Ограничение времени выполнения: см. CALL_FUEL.
+            let _ = self.store.set_fuel(CALL_FUEL);
             f.call(&mut self.store, ())?;
         }
         // Копия, а не mem::take: список команд нужен и в store.data() —
@@ -196,25 +204,49 @@ impl LoadedPlugin {
         Ok(self.store.data().plugin.commands.clone())
     }
 
-    /// Есть ли у гостя экспорт hook_<name>?
+    /// Имя экспорта для хука: `hook_<имя>` (точки допустимы, как в
+    /// hook_gift.send), а если такого нет — запасной вариант с точками,
+    /// заменёнными на `_` (hook_gift_send). Убирает грабли с написанием
+    /// имён экспортов у авторов плагинов.
+    fn hook_export_name(&mut self, hook: &str) -> Option<String> {
+        let direct = format!("hook_{hook}");
+        if self.instance.get_export(&mut self.store, &direct).is_some() {
+            return Some(direct);
+        }
+        let normalized = format!("hook_{}", hook.replace('.', "_"));
+        if normalized != direct
+            && self
+                .instance
+                .get_export(&mut self.store, &normalized)
+                .is_some()
+        {
+            return Some(normalized);
+        }
+        None
+    }
+
+    /// Есть ли у гостя экспорт хука (в любой из двух форм имени)?
     pub fn has_hook(&mut self, hook: &str) -> bool {
-        self.instance
-            .get_export(&mut self.store, &format!("hook_{hook}"))
-            .is_some()
+        self.hook_export_name(hook).is_some()
     }
 
     /// Диспетчеризация события: выделяет буфер у гостя, пишет JSON,
     /// зовёт hook_<name>(ptr, len). Возвращает rewrite (если плагин
     /// вызвал xuo_rewrite внутри хука сообщения).
     pub fn dispatch(&mut self, ev: &Event) -> Result<Option<String>> {
-        let export = format!("hook_{}", ev.hook);
+        let Some(export) = self.hook_export_name(&ev.hook) else {
+            return Ok(None); // хук не экспортирован — не беда
+        };
         let func = match self
             .instance
             .get_typed_func::<(i32, i32), ()>(&mut self.store, &export)
         {
             Ok(f) => f,
-            Err(_) => return Ok(None), // хук не экспортирован — не беда
+            Err(_) => return Ok(None),
         };
+        // Топливо на весь вызов хука (включая xuo_alloc): защита от
+        // зависшего плагина. Сбрасывается на каждом dispatch.
+        let _ = self.store.set_fuel(CALL_FUEL);
 
         let bytes = ev.json.as_bytes();
         self.store.data_mut().plugin.payload =
@@ -258,8 +290,13 @@ impl LoadedPlugin {
             let edits = self.store.data().plugin.ui_edits.clone();
             if !edits.is_empty() {
                 rewrite = Some(
-                    serde_json::to_string(&serde_json::json!({ "ui_edits": edits }))
-                        .unwrap_or_default(),
+                    serde_json::to_string(&serde_json::json!({
+                        // Атрибуция: клиент знает, чьи это правки, и
+                        // откатывает их при выключении/удалении плагина.
+                        "plugin": self.id,
+                        "ui_edits": edits
+                    }))
+                    .unwrap_or_default(),
                 );
             }
         }
@@ -275,8 +312,42 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new() -> Result<Self> {
-        let engine = Engine::default();
+        let mut config = wasmtime::Config::new();
+        // Топливо: лимит выполнения плагина (см. CALL_FUEL) + защита
+        // клиента от зависшего гостя.
+        config.consume_fuel(true);
+        let engine = Engine::new(&config)?;
         Ok(Self { engine })
+    }
+
+    /// Компиляция модуля с дисковым кэшем: `.module-cache/<crc>-<len>.cwasm`
+    /// в КОРНЕ plugins/ (плагины туда писать не могут — WASI preopen только
+    /// их собственный каталог, подменить кэш из гостя нельзя). Повторный
+    /// запуск клиента не компилирует WAT заново. Ошибка кэша = пересборка.
+    fn compile_or_load_cached(&self, plugins_dir: &Path, raw: &[u8]) -> Result<Module> {
+        let cache_dir = plugins_dir.join(".module-cache");
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(raw);
+        let key = format!("{:08x}-{}.cwasm", hasher.finalize(), raw.len());
+        let path = cache_dir.join(&key);
+        if let Ok(bytes) = std::fs::read(&path) {
+            // SAFETY: файл лежит вне песочницы плагинов и записан только
+            // нами (Module::serialize этой же версии wasmtime; чужие или
+            // повреждённые байты дают Err, а не UB — контракт wasmtime).
+            if let Ok(module) = unsafe { Module::deserialize(&self.engine, &bytes) } {
+                return Ok(module);
+            }
+        }
+        let module = Module::new(&self.engine, raw)
+            .map_err(|e| anyhow!("не удалось скомпилировать main.wash: {e}"))?;
+        if let Ok(serialized) = module.serialize() {
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let tmp = path.with_extension("cwasm.tmp");
+            if std::fs::write(&tmp, &serialized).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        Ok(module)
     }
 
     /// Загрузить и инстанцировать плагин со всеми проверками песочницы.
@@ -296,9 +367,8 @@ impl Runtime {
             .with_context(|| format!("чтение {}", entrypoint.display()))?;
 
         // main.wash может быть бинарным wasm или текстовым WAT — wasmtime
-        // сам отличает (фича wat включена по умолчанию).
-        let module = Module::new(&self.engine, &raw)
-            .map_err(|e| anyhow!("не удалось скомпилировать main.wash: {e}"))?;
+        // сам отличает (фича wat включена по умолчанию). С дисковым кэшем.
+        let module = self.compile_or_load_cached(plugins_dir, &raw)?;
         let perms = &manifest.permissions;
         Self::validate_imports(
             &module,
@@ -331,6 +401,9 @@ impl Runtime {
             },
         };
         let mut store = Store::new(&self.engine, state);
+        // Топливо на инстанцирование (инициализация памяти/таблиц/старт-функции
+        // тоже исполняют wasm при consume_fuel).
+        let _ = store.set_fuel(CALL_FUEL);
         let instance = linker.instantiate(&mut store, &module)?;
         Ok(LoadedPlugin {
             id: rec.id.clone(),
@@ -911,7 +984,18 @@ impl Registry {
             if !p.hooks.iter().any(|h| h == &ev.hook) && !p.has_hook(&ev.hook) {
                 continue;
             }
-            let rw = p.dispatch(ev)?;
+            // Ошибка одного плагина (trap, лимит топлива) не должна рушить
+            // dispatch для остальных и клиента: фиксируем как отказ и идём
+            // дальше.
+            let rw = match p.dispatch(ev) {
+                Ok(rw) => rw,
+                Err(e) => {
+                    let mut denied = std::mem::take(&mut p.store.data_mut().plugin.denied);
+                    denied.push(format!("trap: {e:#}"));
+                    out.push((p.id.clone(), None, denied));
+                    continue;
+                }
+            };
             // Отказы читаются СРАЗУ после хука: следующий dispatch очистит.
             let denied = std::mem::take(&mut p.store.data_mut().plugin.denied);
             if rw.is_some() || !denied.is_empty() {
@@ -950,4 +1034,53 @@ fn boot_one(rt: &Runtime, plugins_dir: &Path, rec: &PluginRecord) -> Result<Load
         rec.id
     );
     rt.load(plugins_dir, rec, &m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_find_by_class_and_tail() {
+        let tree = serde_json::json!({
+            "name": "root",
+            "class": "Application",
+            "children": [{
+                "name": "MainWindow",
+                "class": "Window::MainWindow",
+                "children": [{
+                    "name": "",
+                    "class": "Ui::IconButton",
+                    "children": []
+                }]
+            }]
+        });
+        // по objectName
+        assert!(ui_find_node(&tree, "MainWindow").is_some());
+        // по хвосту имени класса (Window::MainWindow → mainwindow)
+        assert!(ui_find_node(&tree, "mainwindow").is_some());
+        // глубокий узел
+        assert!(ui_find_node(&tree, "iconbutton").is_some());
+        // нет такого
+        assert!(ui_find_node(&tree, "NoSuchWidget").is_none());
+    }
+
+    #[test]
+    fn ui_find_path_tokens() {
+        let tree = serde_json::json!({
+            "name": "root",
+            "class": "Application",
+            "children": [{
+                "name": "MainWindow",
+                "class": "Window::MainWindow",
+                "children": [{
+                    "name": "SearchButton",
+                    "class": "Ui::IconButton",
+                    "children": []
+                }]
+            }]
+        });
+        let found = ui_find_node(&tree, "mainwindow/iconbutton").unwrap();
+        assert_eq!(found["name"], "SearchButton");
+    }
 }

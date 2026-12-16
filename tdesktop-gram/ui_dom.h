@@ -19,7 +19,8 @@ namespace Gram {
 // и при изменении набора плагинов.
 void DispatchUiHook(const QString &hook);
 
-// Очистить реестр ui-правок (плагин выключен).
-void ClearUiEdits();
+// Очистить ui-правки и откатить изменения: pluginId непустой — только этого
+// плагина; пустой — всех. Вызывается при выключении/удалении плагина.
+void ClearUiEdits(const QString &pluginId = QString());
 
 } // namespace Gram

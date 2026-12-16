@@ -2,6 +2,7 @@
 examples + docs. Запуск: python tools/bundle_src.py"""
 import shutil
 import os
+import tempfile
 
 SRC_TG = r'E:/TBuild/tdesktop/Telegram/SourceFiles'
 SRC_PRJ = r'E:/Проекты/xuogram'
@@ -19,8 +20,29 @@ def cpr(src: str, dst: str, ignore: list[str] | None = None) -> None:
 
 
 def main() -> None:
+    # Сохраняем файлы/папки, которые живут только в бандле (README, LICENSE,
+    # .gitignore, .github) — иначе rmtree их потеряет. Копируем во временный
+    # каталог вне D и возвращаем обратно.
+    backup = tempfile.mkdtemp(prefix='xuo-bundle-')
+    keep = ['README.md', 'LICENSE', '.gitignore']
+    for name in keep:
+        src_path = os.path.join(D, name)
+        if os.path.isfile(src_path):
+            shutil.copy2(src_path, os.path.join(backup, name))
+    github_src = os.path.join(D, '.github')
+    if os.path.isdir(github_src):
+        shutil.copytree(github_src, os.path.join(backup, '.github'))
+
     shutil.rmtree(D, ignore_errors=True)
-    os.makedirs(D)
+    os.makedirs(D, exist_ok=True)
+    for name in os.listdir(backup):
+        src_path = os.path.join(backup, name)
+        dst_path = os.path.join(D, name)
+        if os.path.isdir(src_path):
+            shutil.copytree(src_path, dst_path)
+        else:
+            shutil.copy2(src_path, dst_path)
+    shutil.rmtree(backup, ignore_errors=True)
 
     # 1. Клиентские правки: весь gram/ + страница настроек плагинов.
     cpr(f'{SRC_TG}/gram', f'{D}/tdesktop-gram', ignore=['tests', 'api'])

@@ -131,8 +131,13 @@ private:
 	QString _text;
 };
 
-QMap<QString, QPointer<OverlayWidget>> &Overlays() {
-	static QMap<QString, QPointer<OverlayWidget>> map;
+struct OverlayEntry {
+	QPointer<OverlayWidget> widget;
+	QString owner;
+};
+
+QMap<QString, OverlayEntry> &Overlays() {
+	static QMap<QString, OverlayEntry> map;
 	return map;
 }
 
@@ -154,22 +159,31 @@ not_null<::Ui::RpWidget*> MainWindowOrFirst() {
 
 } // namespace
 
-void ShowOverlay(const QString &id, const QJsonObject &props) {
+void ShowOverlay(
+		const QString &id,
+		const QJsonObject &props,
+		const QString &owner) {
 	auto &map = Overlays();
 	auto it = map.find(id);
-	if (it == map.end() || !it.value()) {
+	if (it == map.end() || !it.value().widget) {
 		const auto widget = new OverlayWidget(MainWindowOrFirst());
 		widget->setObjectName(u"xuo-overlay-"_q + id);
-		it = map.insert(id, widget);
+		it = map.insert(id, OverlayEntry{ widget, owner });
+	} else if (!owner.isEmpty()) {
+		it.value().owner = owner;
 	}
-	it.value()->applyProps(props);
+	it.value().widget->applyProps(props);
 }
 
-void DestroyOverlays() {
+void DestroyOverlays(const QString &owner) {
 	auto &map = Overlays();
 	for (auto it = map.begin(); it != map.end(); ) {
+		if (!owner.isEmpty() && it.value().owner != owner) {
+			++it;
+			continue;
+		}
 		// deleteLater: если вызов из кода UI-события — безопасное удаление.
-		if (auto widget = it.value()) {
+		if (auto widget = it.value().widget) {
 			widget->deleteLater();
 		}
 		it = map.erase(it);

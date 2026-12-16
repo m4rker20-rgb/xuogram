@@ -360,10 +360,10 @@ void BuildPluginsList(
 			if (toggled) {
 				Gram::DispatchUiHook(u"ui.changed"_q);
 			} else {
-				Gram::ClearUiEdits();
-				// Созданные плагином UI-виджеты (оверлеи) не должны
-				// переживать своего хозяина.
-				Gram::Ui::DestroyOverlays();
+				// Откат только правок этого плагина (остальные не трогаем)
+				// и удаление только его оверлеев.
+				Gram::ClearUiEdits(plugin.id);
+				Gram::Ui::DestroyOverlays(plugin.id);
 			}
 		}, row->lifetime());
 

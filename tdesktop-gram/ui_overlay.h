@@ -19,10 +19,13 @@ namespace Gram::Ui {
 
 // Создать или обновить оверлей с id (objectName "xuo-overlay-<id>").
 // props: x,y,w,h (px), radius (px), blur (bool), text (string).
-void ShowOverlay(const QString &id, const QJsonObject &props);
+// owner — id плагина-владельца (для точечного удаления при его выключении).
+void ShowOverlay(
+	const QString &id,
+	const QJsonObject &props,
+	const QString &owner);
 
-// Уничтожить ВСЕ оверлеи плагинов (выключение/удаление плагина —
-// созданные виджеты не должны переживать своего хозяина).
-void DestroyOverlays();
+// Уничтожить оверлеи: owner непустой — только этого плагина; пустой — все.
+void DestroyOverlays(const QString &owner = QString());
 
 } // namespace Gram::Ui

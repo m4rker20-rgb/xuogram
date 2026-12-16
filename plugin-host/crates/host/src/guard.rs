@@ -14,11 +14,28 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Путь к бинарнику стража: XUOGRAM_ZIG_GUARD или дефолт относительно корня.
+/// Путь к бинарнику стража: XUOGRAM_ZIG_GUARD, затем рядом с exe
+/// (zig-guard.exe / zig-guard/zig-guard.exe / tools/zig-guard/zig-guard.exe),
+/// затем дефолт относительно CWD (dev-запуск из корня репозитория).
 fn guard_binary() -> PathBuf {
-    std::env::var("XUOGRAM_ZIG_GUARD")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("zig-guard/zig-out/bin/zig-guard.exe"))
+    if let Ok(path) = std::env::var("XUOGRAM_ZIG_GUARD") {
+        return PathBuf::from(path);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                "zig-guard.exe",
+                "zig-guard/zig-guard.exe",
+                "tools/zig-guard/zig-guard.exe",
+            ] {
+                let candidate = dir.join(rel);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from("zig-guard/zig-out/bin/zig-guard.exe")
 }
 
 /// zig-guard protect: запись path от лица плагина plugin_id допустима
