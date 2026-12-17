@@ -23,7 +23,6 @@ wasmtime = { version = "50", default-features = false, features = [
     "std",
     "wat",
     "cranelift",
-    "demangle",
     "anyhow",
 ] }
 wasmtime-wasi = "50"
