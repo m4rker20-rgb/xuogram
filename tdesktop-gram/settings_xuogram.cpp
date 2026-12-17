@@ -346,8 +346,10 @@ void BuildPluginsList(
 		) | rpl::filter([=](bool toggled) {
 			return toggled != state->current();
 		}) | rpl::on_next([=](bool toggled) {
-			const auto applied = Gram::SetPluginEnabled(plugin.id, toggled)
-				&& Gram::BootPlugins();
+			// Точечное вкл/выкл: xuo_set_enabled применяет изменение к
+			// живому реестру (загружает/выгружает только этот плагин),
+			// без перезапуска остальных плагинов (BootPlugins не нужен).
+			const auto applied = Gram::SetPluginEnabled(plugin.id, toggled);
 			if (!applied) {
 				*state = !toggled;
 				controller->showToast(

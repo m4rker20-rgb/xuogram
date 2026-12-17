@@ -218,9 +218,10 @@ fn manifest_info(plugins_dir: &Path, rec: &router::PluginRecord) -> (String, Str
 
 // ---------------------------------------------------------------- xuo_set_enabled
 
-/// Включить/выключить плагин в router.rout. Мост stateless для путей:
-/// plugins_dir передаётся каждый раз. Изменение вступает в силу после
-/// следующего xuo_boot (реестр перезагружается).
+/// Включить/выключить плагин в router.rout и ТОЧЕЧНО применить к живому
+/// реестру (если он поднят для этого plugins_dir): выгрузить/загрузить
+/// только этот плагин, не перезапуская остальные.
+/// plugins_dir передаётся каждый раз (мост stateless для путей).
 #[unsafe(no_mangle)]
 pub extern "C" fn xuo_set_enabled(
     plugins_dir_ptr: *const u8,
@@ -260,6 +261,27 @@ unsafe fn set_enabled_impl(
     if router.set_enabled(&id, enabled != 0).is_err() {
         return ERR_NOT_FOUND;
     }
+
+    // Живой реестр: применяем только к изменённому плагину (остальные
+    // плагины и их состояние не трогаем — никакого полного BootPlugins).
+    {
+        let mut guard = lock();
+        if let Some(st) = guard.as_mut() {
+            if st.registry.is_some() && st.plugins_dir == dir {
+                let res = st
+                    .registry
+                    .as_mut()
+                    .expect("registry проверен выше")
+                    .apply_enabled(&dir, &id, enabled != 0);
+                if res.is_err() {
+                    // Не удалось загрузить/применить — откатываем роутер.
+                    let _ = router.set_enabled(&id, enabled == 0);
+                    return ERR_INTERNAL;
+                }
+            }
+        }
+    }
+
     match router.save() {
         Ok(()) => OK,
         Err(_) => ERR_INTERNAL,
