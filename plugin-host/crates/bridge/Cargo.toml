@@ -8,7 +8,7 @@ description = "plugin-host xuoGram: extern \"C\" мост (xuo_plugin_host.dll /
 name = "xuo_plugin_host"
 # cdylib — DLL для CLI-тестов и обратной совместимости;
 # staticlib — MSVC .lib, вшиваемый прямо в Telegram.exe (без LoadLibrary).
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 anyhow.workspace = true
