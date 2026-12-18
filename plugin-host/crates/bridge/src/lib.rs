@@ -534,10 +534,42 @@ unsafe fn dispatch_event_impl(
             hook,
             json: payload,
         };
+        let is_ui = ev.hook == "ui.ready" || ev.hook == "ui.changed";
         match registry.dispatch(&ev) {
             Ok(results) => {
                 record_denied(&results);
-                results.into_iter().find_map(|(_id, rw, _denied)| rw)
+                if is_ui {
+                    // Правки ВСЕХ ответивших плагинов (find_map затирал всех,
+                    // кроме первого — ui-play и overlay «путались»).
+                    let mut merged: Vec<serde_json::Value> = Vec::new();
+                    for (id, rw, _denied) in &results {
+                        let Some(rw) = rw else { continue };
+                        let Ok(v) = serde_json::from_str::<serde_json::Value>(rw) else { continue };
+                        let Some(arr) = v.get("ui_edits").and_then(|e| e.as_array()) else { continue };
+                        for e in arr {
+                            let mut e = e.clone();
+                            if let Some(o) = e.as_object_mut() {
+                                o.insert(
+                                    "owner".into(),
+                                    serde_json::Value::String(id.clone()),
+                                );
+                            }
+                            merged.push(e);
+                        }
+                    }
+                    if merged.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            serde_json::to_string(&serde_json::json!({
+                                "ui_edits": merged
+                            }))
+                            .unwrap_or_default(),
+                        )
+                    }
+                } else {
+                    results.into_iter().find_map(|(_id, rw, _denied)| rw)
+                }
             }
             Err(_) => return ERR_INTERNAL,
         }

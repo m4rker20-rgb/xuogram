@@ -295,11 +295,17 @@ void DispatchUiHook(const QString &hook) {
 		.arg(hook)
 		.arg(raw.left(60)));
 	const auto doc = QJsonDocument::fromJson(raw).object();
-	const auto pluginId = doc.value(u"plugin"_q).toString();
+	const auto docPluginId = doc.value(u"plugin"_q).toString();
 	const auto edits = doc.value(u"ui_edits"_q).toArray();
 	auto applied = 0;
 	for (const auto editValue : edits) {
 		const auto edit = editValue.toObject();
+		// Владелец правки: поле owner (склейка нескольких плагинов) или
+		// верхнеуровневое plugin (одиночный ответ старого формата).
+		const auto ownerField = edit.value(u"owner"_q).toString();
+		const auto pluginId = ownerField.isEmpty()
+			? docPluginId
+			: ownerField;
 		const auto node = edit.value(u"node"_q).toString();
 		if (node.isEmpty()) {
 			continue;
